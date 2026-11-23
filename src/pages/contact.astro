@@ -31,7 +31,15 @@ import BaseLayout from '../layouts/BaseLayout.astro';
         </p>
         <div class="space-y-2 text-sm">
           <p><strong>Phone:</strong> <a href="tel:8592575500" class="baselink">(859) 257-5500</a></p>
-          <p><strong>Email:</strong> <a href="mailto:KGSMail@kgs.uky.edu" class="baselink" aria-label="Contact KGS Email">KGSMail@kgs.uky.edu</a></p>
+          <p><strong>Email:</strong> <a class="eml" data-u="kgsmail" data-d="uky.edu" href="#">Contact Us</a>
+            <script>
+              document.querySelectorAll('.eml').forEach(a => {
+                const addr = `${a.dataset.u}@${a.dataset.d}`;
+                a.href = `mailto:${addr}`;
+                a.textContent = addr;
+              });
+            </script>
+          </p>
         </div>
       </div>
 
@@ -154,7 +162,7 @@ import BaseLayout from '../layouts/BaseLayout.astro';
     </div>
 
     <!-- Ask a Geologist Section - Full Width Feature -->
-    <div style="background: linear-gradient(to right, var(--wildcatBlue), var(--midnightBlue));" class="rounded-lg p-8 shadow-lg mb-12">
+    <div style="background: linear-gradient(to right, var(--wildcatBlue), var(--midnightBlue));" class="rounded-lg p-8 shadow-lg mb-12" id="ask-a-geologist">
       <div class="grid md:grid-cols-2 gap-8 items-center">
         <div>
           <div class="flex items-center mb-4">
