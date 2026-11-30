@@ -238,8 +238,9 @@ const getCategoryInfo = (article) => {
         </div>
 
         <script is:inline type="text/javascript">
-          /* curator-feed-default-feed-layout */
+          /* Load Curator only on the lobby screen, so testing and casual visits don't use up views */
           (function(){
+            if (new URLSearchParams(location.search).get('screen') !== '1') return;
             var i,e,d=document,s="script";i=d.createElement("script");i.async=1;i.charset="UTF-8";
             i.src="https://cdn.curator.io/published/c80b8a60-67c3-4196-8e47-66813787b135.js";
             e=d.getElementsByTagName(s)[0];e.parentNode.insertBefore(i, e);
