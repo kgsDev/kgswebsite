@@ -1,0 +1,74 @@
+---
+// src/pages/display/rotator.astro
+// One page for the signage player to load. It holds each display page in its
+// own full-screen iframe and fades between them, so the pages load once and
+// stay loaded instead of reloading on every rotation.
+export const prerender = true;
+
+// UPDATE: set the staff page URL and how long each slide stays up.
+const SLIDES = [
+  { src: '/staff/digital-directory',         seconds: 60 },
+  { src: '/news/news-digital-display?screen=1', seconds: 60 },
+];
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex" />
+  <title>KGS Display</title>
+  <style>
+    html, body {
+      margin: 0;
+      height: 100%;
+      overflow: hidden;
+      background: #fff;
+    }
+    iframe {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      border: 0;
+      opacity: 0;
+      transition: opacity 0.6s ease;
+      pointer-events: none;
+    }
+    iframe.active {
+      opacity: 1;
+    }
+  </style>
+</head>
+<body>
+  {SLIDES.map((slide, i) => (
+    <iframe
+      src={slide.src}
+      title={`Display slide ${i + 1}`}
+      class={i === 0 ? 'active' : ''}
+      data-seconds={slide.seconds}
+    ></iframe>
+  ))}
+
+  <script is:inline>
+    (function () {
+      var frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
+      var current = 0;
+
+      function next() {
+        frames[current].classList.remove('active');
+        current = (current + 1) % frames.length;
+        frames[current].classList.add('active');
+        setTimeout(next, Number(frames[current].dataset.seconds) * 1000);
+      }
+
+      if (frames.length > 1) {
+        setTimeout(next, Number(frames[0].dataset.seconds) * 1000);
+      }
+
+      // Reload the whole rotator once a day to pick up deployments.
+      setTimeout(function () { location.reload(); }, 24 * 60 * 60 * 1000);
+    })();
+  </script>
+</body>
+</html>

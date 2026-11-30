@@ -396,36 +396,36 @@ const getCategoryInfo = (article) => {
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
 
 <script is:inline>
-  // Refresh the news cards in place without reloading the page, so the
-  // Curator widget loads (and counts a view) only once a day.
+  // Two refresh cycles:
+  //  - Every 10 minutes, swap in fresh events + news from Directus in place
+  //    (no page reload, so Curator doesn't count a view).
+  //  - Every hour, do a full reload so the Curator widget picks up new
+  //    social posts. 24 reloads/day ≈ 720 Curator views/month, under the
+  //    2,000/month free-plan cap.
   (function () {
-    var NEWS_REFRESH_MS = 10 * 60 * 1000; // check Directus news every 10 minutes
-    var FULL_RELOAD_HOUR = 3;             // one full page reload per day, after 3 a.m.
-    var loadedOn = new Date().toDateString();
+    var PARTIAL_REFRESH_MS = 10 * 60 * 1000;
+    var FULL_RELOAD_MS = 60 * 60 * 1000;
+    var REFRESH_IDS = ['events-strip', 'news-grid'];
 
-    async function refreshNews() {
+    async function refreshSections() {
       try {
         var res = await fetch(location.href, { cache: 'no-store' });
         if (!res.ok) return;
         var doc = new DOMParser().parseFromString(await res.text(), 'text/html');
-        var fresh = doc.getElementById('news-grid');
-        var current = document.getElementById('news-grid');
-        if (fresh && current && fresh.innerHTML !== current.innerHTML) {
-          current.innerHTML = fresh.innerHTML;
-        }
+        REFRESH_IDS.forEach(function (id) {
+          var fresh = doc.getElementById(id);
+          var current = document.getElementById(id);
+          if (fresh && current && fresh.innerHTML !== current.innerHTML) {
+            current.innerHTML = fresh.innerHTML;
+          }
+        });
       } catch (e) {
         // Network blip: leave what's on screen and try again next interval.
       }
     }
 
-    setInterval(function () {
-      var now = new Date();
-      if (now.toDateString() !== loadedOn && now.getHours() >= FULL_RELOAD_HOUR) {
-        location.reload();
-        return;
-      }
-      refreshNews();
-    }, NEWS_REFRESH_MS);
+    setInterval(refreshSections, PARTIAL_REFRESH_MS);
+    setTimeout(function () { location.reload(); }, FULL_RELOAD_MS);
   })();
 </script>
 
