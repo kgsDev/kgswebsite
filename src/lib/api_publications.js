@@ -117,3 +117,24 @@ export function getCoverImageUrl(coverId) {
   if (!coverId) return null;
   return `${DIRECTUS_URL}/assets/${coverId}?width=400&fit=contain`;
 }
+
+// ── Publication type labels ──────────────────────────────────────────────────
+// Display names that differ from the pubs DB `type.name`. Keys are normalized
+// (lowercase, "&" → "and", single spaces), so small wording differences still match.
+const TYPE_LABEL_OVERRIDES = {
+  'faculty, staff and affiliated publication': 'External Publication',
+};
+
+const normalizeTypeName = (name) =>
+  name.toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ').trim();
+
+/**
+ * The type label to show for a publication.
+ * @param {Object} pub - publication with `type.name`
+ * @param {string} [fallback='Publication'] - used when the pub has no type
+ */
+export function getPubTypeLabel(pub, fallback = 'Publication') {
+  const name = pub?.type?.name;
+  if (!name) return fallback;
+  return TYPE_LABEL_OVERRIDES[normalizeTypeName(name)] || name;
+}

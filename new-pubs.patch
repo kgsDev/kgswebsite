@@ -1,0 +1,1182 @@
+diff --git a/src/js/pagefind-search.js b/src/js/pagefind-search.js
+index 197980d..852025b 100644
+--- a/src/js/pagefind-search.js
++++ b/src/js/pagefind-search.js
+@@ -142,6 +142,7 @@ function getIcon(type) {
+     annual_report: 'fa-file-pdf',
+     factsheet: 'fa-file-alt',
+     publication: 'fa-book',
++    new_publication: 'fa-star',
+     podcast: 'fa-podcast'
+   };
+   return icons[type] || 'fa-file';
+diff --git a/src/lib/api_new-pubs.js b/src/lib/api_new-pubs.js
+new file mode 100644
+index 0000000..abe4afd
+--- /dev/null
++++ b/src/lib/api_new-pubs.js
+@@ -0,0 +1,134 @@
++// src/lib/api_new-pubs.js
++// "New Publications": published pubs from the last N publication years,
++// ordered by when they were added to the pubs DB (date_created), newest first.
++
++import { getPubTypeLabel } from './api_publications.js';
++
++const DIRECTUS_URL = 'https://kgs.uky.edu/dpub';
++
++// How many publication years count as "new" (2 = this year + last year).
++export const NEW_PUBS_YEARS = 2;
++
++// For the first GRACE_MONTHS of the year, reach back one extra year so the
++// page isn't nearly empty in January (Jan–Jun 2027 shows 2025–2027; Jul on, 2026–2027).
++export const GRACE_MONTHS = 6;
++
++export function getMinYear(years = NEW_PUBS_YEARS, now = new Date()) {
++  const extra = now.getMonth() < GRACE_MONTHS ? 1 : 0; // getMonth(): Jan = 0
++  return now.getFullYear() - (years - 1) - extra;
++}
++
++const FIELDS = [
++  'id',
++  'status',
++  'title',
++  'cover',
++  'publication_year',
++  'series',
++  'issue',
++  'url_webpage',
++  'url_download',
++  'doi',
++  'pages',
++  'comments',
++  'date_created',
++  'author_id.authors_id.last_name',
++  'author_id.authors_id.first_name',
++  'author_id.authors_id.middle_name',
++  'type.name',
++  'source.sources_code',
++];
++
++/**
++ * @param {Object}  [options]
++ * @param {number}  [options.years=NEW_PUBS_YEARS] - publication years to include, counting this year
++ * @param {number}  [options.limit=-1]             - max rows (-1 = all)
++ * @returns {Promise<Array>}
++ */
++export async function fetchNewPublications({ years = NEW_PUBS_YEARS, limit = -1 } = {}) {
++  const minYear = getMinYear(years);
++
++  try {
++    const params = new URLSearchParams({
++      limit: String(limit === -1 ? -1 : limit + 10), // a little headroom for superseded pubs dropped below
++      fields: FIELDS.join(','),
++      sort: '-date_created,-id',
++      filter: JSON.stringify({
++        _and: [
++          { status: { _eq: 'published' } },
++          { publication_year: { _gte: minYear } },
++        ],
++      }),
++    });
++
++    const response = await fetch(`${DIRECTUS_URL}/items/publications?${params}`);
++    if (!response.ok) {
++      const body = await response.text().catch(() => '');
++      throw new Error(`${response.status}: ${body.slice(0, 300)}`);
++    }
++
++    const result = await response.json();
++    const pubs = (result.data || []).filter(
++      (p) => !(p.comments || '').toLowerCase().includes('superseded by')
++    );
++
++    return limit === -1 ? pubs : pubs.slice(0, limit);
++  } catch (error) {
++    console.error('Error fetching new publications:', error);
++    return [];
++  }
++}
++
++// ── Display helpers, shaped like the collection configs so PublicationCard can use them ──
++
++export const newPubsConfig = {
++  title: 'New Publications',
++  description: 'Recent publications from the Kentucky Geological Survey, most recently added first.',
++  icon: 'fa-star',
++  activePage: 'newpubs',
++
++  // Badge label = the pub type from the pubs DB
++  categorizer: (pub) => getPubTypeLabel(pub),
++
++  getCategoryColor: (category) => {
++    const c = category.toLowerCase();
++    if (c.includes('annual')) return 'blue';
++    if (c.includes('fact')) return 'green';
++    if (c.includes('map')) return 'cyan';
++    if (c.includes('thesis') || c.includes('dissertation')) return 'purple';
++    if (c.includes('data') || c.includes('digital')) return 'amber';
++    if (c.includes('report') || c.includes('circular') || c.includes('bulletin')) return 'blue';
++    return 'gray';
++  },
++
++  getCategoryIcon: (category) => {
++    const c = category.toLowerCase();
++    if (c.includes('annual')) return 'fa-newspaper';
++    if (c.includes('external')) return 'fa-user-group';
++    if (c.includes('fact')) return 'fa-info-circle';
++    if (c.includes('map')) return 'fa-map';
++    if (c.includes('thesis') || c.includes('dissertation')) return 'fa-graduation-cap';
++    if (c.includes('data') || c.includes('digital')) return 'fa-database';
++    if (c.includes('report') || c.includes('circular') || c.includes('bulletin')) return 'fa-file-lines';
++    return 'fa-file-alt';
++  },
++};
++
++export function getPublicationTypes(pubs) {
++  return [...new Set(pubs.map(newPubsConfig.categorizer))].sort();
++}
++
++export function getPublicationYears(pubs) {
++  return [...new Set(pubs.map((p) => p.publication_year).filter(Boolean))].sort((a, b) => b - a);
++}
++
++// Added within the last `days` days?
++export function isRecentlyAdded(pub, days = 30) {
++  if (!pub.date_created) return false;
++  return Date.now() - new Date(pub.date_created).getTime() < days * 24 * 60 * 60 * 1000;
++}
++
++export function formatAddedDate(iso) {
++  if (!iso) return '';
++  return new Date(iso).toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
++}
+diff --git a/src/lib/api_publications.js b/src/lib/api_publications.js
+index d611c33..f95b7ec 100644
+--- a/src/lib/api_publications.js
++++ b/src/lib/api_publications.js
+@@ -116,4 +116,25 @@ export function formatAuthors(authors) {
+ export function getCoverImageUrl(coverId) {
+   if (!coverId) return null;
+   return `${DIRECTUS_URL}/assets/${coverId}?width=400&fit=contain`;
+-}
+\ No newline at end of file
++}
++
++// ── Publication type labels ──────────────────────────────────────────────────
++// Display names that differ from the pubs DB `type.name`. Keys are normalized
++// (lowercase, "&" → "and", single spaces), so small wording differences still match.
++const TYPE_LABEL_OVERRIDES = {
++  'faculty, staff and affiliated publication': 'External Publication',
++};
++
++const normalizeTypeName = (name) =>
++  name.toLowerCase().replace(/&/g, 'and').replace(/\s+/g, ' ').trim();
++
++/**
++ * The type label to show for a publication.
++ * @param {Object} pub - publication with `type.name`
++ * @param {string} [fallback='Publication'] - used when the pub has no type
++ */
++export function getPubTypeLabel(pub, fallback = 'Publication') {
++  const name = pub?.type?.name;
++  if (!name) return fallback;
++  return TYPE_LABEL_OVERRIDES[normalizeTypeName(name)] || name;
++}
+diff --git a/src/pages/api/search-publications.json.js b/src/pages/api/search-publications.json.js
+index 21d7d1f..c9ad11c 100644
+--- a/src/pages/api/search-publications.json.js
++++ b/src/pages/api/search-publications.json.js
+@@ -1,6 +1,8 @@
+ // src/pages/api/search-publications.json.js
+ // API endpoint to search publications from the external database
+ 
++import { getPubTypeLabel } from '../../lib/api_publications.js';
++
+ export const prerender = false;
+ 
+ export async function GET({ request }) {
+@@ -73,7 +75,7 @@ export async function GET({ request }) {
+         .join('; ');
+ 
+       // Format type
+-      const type = item.type?.name || 'Publication';
++      const type = getPubTypeLabel(item);
+ 
+       // Format sources
+       const sources = (item.source || [])
+diff --git a/src/pages/js/search-index.json.js b/src/pages/js/search-index.json.js
+index 4980d6c..b1fa85e 100644
+--- a/src/pages/js/search-index.json.js
++++ b/src/pages/js/search-index.json.js
+@@ -17,6 +17,8 @@ import {
+ } from '../../lib/api_search_content';
+ import { fetchAllAnnualReports } from '../../lib/api_annual-reports';
+ import { fetchAllFactsheets } from '../../lib/api_factsheets';
++import { fetchNewPublications, newPubsConfig } from '../../lib/api_new-pubs';
++import { getCoverImageUrl } from '../../lib/api_publications';
+ import { fetchAllEpisodes, stripHtml } from '../../lib/api_podcast';
+ import { PODCAST_DEFAULT_IMAGE } from '../../lib/podcast_config';
+ 
+@@ -308,10 +310,14 @@ export async function GET() {
+     console.error('Error indexing news:', error);
+   }
+ 
++  // Pub ids already indexed as annual reports / fact sheets, so New Publications doesn't repeat them
++  const indexedPubIds = new Set();
++
+   // ===== ANNUAL REPORTS =====
+   try {
+     const annualReports = await fetchAllAnnualReports();
+     annualReports.forEach(report => {
++      indexedPubIds.add(report.id);
+       searchIndex.push({
+         title: report.title,
+         url: `/pubs/annual-reports#report-${report.id || report.slug}`, // Add unique anchor
+@@ -335,6 +341,7 @@ export async function GET() {
+   try {
+     const factsheets = await fetchAllFactsheets();
+     factsheets.forEach(sheet => {
++      indexedPubIds.add(sheet.id);
+       searchIndex.push({
+         title: sheet.title,
+         url: `/pubs/factsheets#fact-${sheet.id || sheet.slug}`, // Add unique anchor
+@@ -354,6 +361,34 @@ export async function GET() {
+     console.error('Error indexing factsheets:', error);
+   }
+ 
++  // ===== NEW PUBLICATIONS =====
++  try {
++    const newPubs = await fetchNewPublications();
++    newPubs
++      .filter(pub => !indexedPubIds.has(pub.id))
++      .forEach(pub => {
++        const type = newPubsConfig.categorizer(pub);
++        searchIndex.push({
++          title: pub.title,
++          url: `/pubs/new#pub-${pub.id}`, // new.astro scrolls to and highlights this card
++          content: [
++            pub.title,
++            pub.author_id?.map(a => `${a.authors_id.first_name} ${a.authors_id.last_name}`).join(' ') || '',
++            pub.comments || '',
++            type,
++            pub.series || '',
++            pub.publication_year
++          ].join(' '),
++          type: 'new_publication',
++          category: 'New Publications',
++          subtitle: `${type} · ${pub.publication_year}`,
++          image: getCoverImageUrl(pub.cover) // full URL to the pubs DB, so imageSrc() passes it through
++        });
++      });
++  } catch (error) {
++    console.error('Error indexing new publications:', error);
++  }
++
+   // ===== PODCAST EPISODES =====
+   try {
+     const episodes = await fetchAllEpisodes();
+diff --git a/src/pages/news/rotator.astro b/src/pages/news/rotator.astro
+index 5948f3e..e351de9 100644
+--- a/src/pages/news/rotator.astro
++++ b/src/pages/news/rotator.astro
+@@ -9,6 +9,7 @@ export const prerender = true;
+ const SLIDES = [
+   { src: '/staff/digital-directory',         seconds: 60 },
+   { src: '/news/news-digital-display?screen=1', seconds: 60 },
++  { src: '/pubs/new-digital-display',        seconds: 45 },
+ ];
+ ---
+ <!doctype html>
+diff --git a/src/pages/pubs/index.astro b/src/pages/pubs/index.astro
+index 276f325..a5581a5 100644
+--- a/src/pages/pubs/index.astro
++++ b/src/pages/pubs/index.astro
+@@ -51,6 +51,28 @@ const description = "Browse our collection of geological publications, maps, rep
+         </div>
+       </a>
+ 
++      <!-- New Publications -->
++      <a
++        href="/pubs/new"
++        class="group bg-white rounded-lg shadow-md hover:shadow-xl transition-all duration-300 transform hover:-translate-y-1 overflow-hidden border-t-4 border-[#1B365D]"
++      >
++        <div class="bg-gradient-to-br from-sky-50 to-blue-100 p-8 flex items-center justify-center h-48">
++          <i class="fas fa-star text-6xl text-[#1B365D] group-hover:scale-110 transition-transform duration-300"></i>
++        </div>
++        <div class="p-6">
++          <h2 class="text-2xl font-bold text-gray-900 mb-3 group-hover:text-[#1B365D] transition-colors">
++            New Publications
++          </h2>
++          <p class="text-gray-600 mb-4">
++            Our latest maps, reports, and fact sheets, most recently added first.
++          </p>
++          <div class="flex items-center text-[#1B365D] font-medium">
++            See What's New
++            <i class="fas fa-arrow-right ml-2 group-hover:translate-x-1 transition-transform"></i>
++          </div>
++        </div>
++      </a>
++
+       <!-- Annual Reports -->
+       <a 
+         href="/pubs/annual-reports"
+diff --git a/src/pages/pubs/new-digital-display.astro b/src/pages/pubs/new-digital-display.astro
+new file mode 100644
+index 0000000..7eea8d9
+--- /dev/null
++++ b/src/pages/pubs/new-digital-display.astro
+@@ -0,0 +1,283 @@
++---
++// src/pages/pubs/new-digital-display.astro
++// Lobby-screen version of /pubs/new: newest-added pubs as cover cards, no controls.
++export const prerender = false;
++
++import DigitalDisplayLayout from '../../layouts/DigitalDisplayLayout.astro';
++import { getCoverImageUrl, formatAuthors } from '../../lib/api_publications.js';
++import {
++  fetchNewPublications,
++  newPubsConfig,
++  isRecentlyAdded,
++  formatAddedDate,
++} from '../../lib/api_new-pubs.js';
++
++const MAX_PUBS = 12;          // 3 columns x 4 rows
++const NEW_BADGE_DAYS = 30;    // "NEW" ribbon for pubs added within this many days
++
++const pubs = await fetchNewPublications({ limit: MAX_PUBS });
++
++const cleanTitle = (t = '') =>
++  t.replace(/:\s*KGS\s*(Fact\s*Sheet|Factsheet|Pamphlet|Publication)\s*$/i, '').trim();
++
++// Same Tailwind color names PublicationCard uses
++const badgeColors = {
++  blue:   'bg-blue-100 text-blue-800',
++  green:  'bg-green-100 text-green-800',
++  cyan:   'bg-cyan-100 text-cyan-800',
++  purple: 'bg-purple-100 text-purple-800',
++  amber:  'bg-amber-100 text-amber-800',
++  gray:   'bg-gray-100 text-gray-800',
++};
++---
++
++<DigitalDisplayLayout
++  title="New Publications Display"
++  headerTitle="New KGS Publications"
++  description="Recently released Kentucky Geological Survey publications."
++  noticeStyle="both"
++  qrCodeUrl="/assets/qr-new-pubs.png"
++  qrCodeLabel="Scan to Download<br>New Publications"
++  bannerText=""
++  watermarkText="NEW PUBLICATIONS"
++  watermarkSubtext="Scan QR Code to Download">
++
++  <meta slot="head" name="robots" content="noindex" />
++
++  <div class="pubs-display">
++    <h2 class="display-section-title">
++      <i class="fas fa-book-open" aria-hidden="true"></i>
++      Recently Released
++    </h2>
++
++    {/* Wrapper always renders so the refresh script can swap its contents */}
++    <div id="pubs-grid">
++      {pubs.length > 0 ? (
++        <ul class="pubs-grid" role="list">
++          {pubs.map((pub) => {
++            const type = newPubsConfig.categorizer(pub);
++            const color = badgeColors[newPubsConfig.getCategoryColor(type)] || badgeColors.gray;
++            const typeIcon = newPubsConfig.getCategoryIcon(type);
++            const coverUrl = pub.cover ? getCoverImageUrl(pub.cover).replace('width=400', 'width=700') : null;
++            const authors = formatAuthors(pub.author_id);
++
++            return (
++              <li class="pub-card">
++                <div class="pub-cover">
++                  {coverUrl ? (
++                    <img src={coverUrl} alt="" loading="eager" />
++                  ) : (
++                    <i class={`fas ${typeIcon} pub-cover-icon`} aria-hidden="true"></i>
++                  )}
++
++                  {isRecentlyAdded(pub, NEW_BADGE_DAYS) && <span class="new-ribbon">NEW</span>}
++
++                  {pub.publication_year && (
++                    <span class="year-badge">{pub.publication_year}</span>
++                  )}
++                </div>
++
++                <div class="pub-body">
++                  <span class={`type-badge ${color}`}>
++                    <i class={`fas ${typeIcon}`} aria-hidden="true"></i>
++                    {type}
++                  </span>
++
++                  <h3 class="pub-title">{cleanTitle(pub.title)}</h3>
++
++                  {authors && <p class="pub-authors">{authors}</p>}
++
++                  <p class="pub-meta">
++                    {(pub.series || pub.issue) && (
++                      <span>{[pub.series && `Series ${pub.series}`, pub.issue && `Issue ${pub.issue}`].filter(Boolean).join(' · ')}</span>
++                    )}
++                    {pub.date_created && (
++                      <span><i class="fas fa-calendar-plus" aria-hidden="true"></i> Added {formatAddedDate(pub.date_created)}</span>
++                    )}
++                  </p>
++                </div>
++              </li>
++            );
++          })}
++        </ul>
++      ) : (
++        <div class="empty-state">
++          <i class="fas fa-book text-6xl text-gray-300 mb-4" aria-hidden="true"></i>
++          <p>No new publications right now</p>
++        </div>
++      )}
++    </div>
++  </div>
++</DigitalDisplayLayout>
++
++<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
++
++<script is:inline>
++  // Swap in fresh pubs every 30 minutes without a full reload
++  // (the rotator already reloads everything once a day).
++  (function () {
++    var REFRESH_MS = 30 * 60 * 1000;
++    setInterval(async function () {
++      try {
++        var res = await fetch(location.href, { cache: 'no-store' });
++        if (!res.ok) return;
++        var doc = new DOMParser().parseFromString(await res.text(), 'text/html');
++        var fresh = doc.getElementById('pubs-grid');
++        var current = document.getElementById('pubs-grid');
++        if (fresh && current && fresh.innerHTML !== current.innerHTML) {
++          current.innerHTML = fresh.innerHTML;
++        }
++      } catch (e) {
++        // Network blip: keep what's on screen, try again next interval.
++      }
++    }, REFRESH_MS);
++  })();
++</script>
++
++<style>
++  .pubs-display {
++    max-width: 2200px;
++    margin: 0 auto;
++    padding: 2.5rem 4rem 18rem;   /* bottom room so the floating QR code doesn't cover the last row */
++  }
++
++  .display-section-title {
++    display: flex;
++    align-items: center;
++    gap: 0.75rem;
++    font-size: 2.25rem;
++    font-weight: 700;
++    color: #1B365D;
++    margin: 0 0 1.75rem;
++  }
++  .display-section-title i { color: #0033A0; }
++
++  .pubs-grid {
++    display: grid;
++    grid-template-columns: repeat(3, minmax(0, 1fr));
++    gap: 2.5rem;
++    list-style: none;
++    margin: 0;
++    padding: 0;
++  }
++  .pubs-grid li::before, .pubs-grid li::marker { content: none; }
++
++  .pub-card {
++    display: flex;
++    flex-direction: column;
++    background: #fff;
++    border: 2px solid #e5e7eb;
++    border-top: 6px solid #0033A0;
++    border-radius: 0.75rem;
++    overflow: hidden;
++    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.08);
++  }
++
++  /* Covers are portrait pages: show the whole thing on a neutral backdrop */
++  .pub-cover {
++    position: relative;
++    height: 26rem;
++    background: linear-gradient(135deg, #f3f4f6 0%, #e5e7eb 100%);
++    display: flex;
++    align-items: center;
++    justify-content: center;
++    padding: 1.25rem;
++  }
++  .pub-cover img {
++    max-width: 100%;
++    max-height: 100%;
++    object-fit: contain;
++    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
++  }
++  .pub-cover-icon { font-size: 5rem; color: #9ca3af; }
++
++  .year-badge {
++    position: absolute;
++    top: 0.9rem;
++    left: 0.9rem;
++    background: #0033A0;
++    color: #fff;
++    font-size: 1.25rem;
++    font-weight: 700;
++    padding: 0.35rem 0.85rem;
++    border-radius: 0.5rem;
++    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2);
++  }
++
++  .new-ribbon {
++    position: absolute;
++    top: 0.9rem;
++    right: 0.9rem;
++    background: #b91c1c;      /* white on red-700: 6.5:1 contrast */
++    color: #fff;
++    font-size: 1.1rem;
++    font-weight: 800;
++    letter-spacing: 0.08em;
++    padding: 0.35rem 0.85rem;
++    border-radius: 0.5rem;
++    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2);
++  }
++
++  .pub-body {
++    display: flex;
++    flex-direction: column;
++    gap: 0.6rem;
++    padding: 1.25rem 1.5rem 1.5rem;
++    flex-grow: 1;
++  }
++
++  .type-badge {
++    align-self: flex-start;
++    display: inline-flex;
++    align-items: center;
++    gap: 0.45rem;
++    font-size: 1rem;
++    font-weight: 600;
++    padding: 0.3rem 0.8rem;
++    border-radius: 9999px;
++  }
++
++  .pub-title {
++    font-size: 1.45rem;
++    font-weight: 700;
++    color: #1B365D;
++    line-height: 1.25;
++    margin: 0;
++    display: -webkit-box;
++    -webkit-line-clamp: 3;
++    -webkit-box-orient: vertical;
++    overflow: hidden;
++  }
++
++  .pub-authors {
++    font-size: 1.1rem;
++    color: #374151;
++    margin: 0;
++    display: -webkit-box;
++    -webkit-line-clamp: 2;
++    -webkit-box-orient: vertical;
++    overflow: hidden;
++  }
++
++  .pub-meta {
++    margin: auto 0 0;
++    padding-top: 0.75rem;
++    border-top: 1px solid #f1f5f9;
++    display: flex;
++    flex-wrap: wrap;
++    gap: 0.25rem 1.25rem;
++    font-size: 1rem;
++    color: #4b5563;
++  }
++  .pub-meta i { color: #0033A0; margin-right: 0.3rem; }
++
++  .empty-state {
++    text-align: center;
++    padding: 5rem 0;
++    background: #fff;
++    border: 2px solid #e5e7eb;
++    border-radius: 0.75rem;
++    font-size: 1.25rem;
++    color: #6b7280;
++  }
++</style>
+diff --git a/src/pages/pubs/new.astro b/src/pages/pubs/new.astro
+new file mode 100644
+index 0000000..ae596f2
+--- /dev/null
++++ b/src/pages/pubs/new.astro
+@@ -0,0 +1,552 @@
++---
++// src/pages/pubs/new.astro
++// New publications: last NEW_PUBS_YEARS publication years, newest-added first (date_created).
++export const prerender = false;
++
++import {
++  fetchNewPublications,
++  getPublicationTypes,
++  getPublicationYears,
++  newPubsConfig,
++} from '../../lib/api_new-pubs.js';
++import BaseLayout from '../../layouts/BaseLayout.astro';
++import PublicationCard from '../../components/pubs/PublicationCard.astro';
++
++const publications = await fetchNewPublications();
++const categories = getPublicationTypes(publications);
++const years = getPublicationYears(publications);
++
++const { title, description, icon, activePage, categorizer, getCategoryColor, getCategoryIcon } = newPubsConfig;
++---
++
++<BaseLayout 
++  title={title}
++  description={description}
++  activePage={activePage}
++  showBreadcrumb={true}
++>
++  <div class="container mx-auto px-4 py-1">
++    <div class="mb-8">
++      <h1><i class={`fas ${icon}`}></i> {title}</h1>
++      <p class="text-gray-600 mt-2">{description}</p>
++      <p class="text-sm text-gray-500 mt-1">
++        {publications.length} publications from {years.length ? `${Math.min(...years)}–${Math.max(...years)}` : 'recent years'}
++      </p>
++    </div>
++  
++    <!-- Search and Filter Controls -->
++    <div class="bg-white p-6 rounded-lg shadow-lg mb-8">
++      <div class="grid md:grid-cols-4 gap-4 mb-4">
++        <!-- Search Input -->
++        <div class="md:col-span-2">
++          <label for="search" class="block text-sm font-medium text-gray-700 mb-1">
++            Search Publications
++          </label>
++          <div class="relative">
++            <input 
++              type="text" 
++              id="search" 
++              placeholder="Search by title, author, or keywords..." 
++              class="w-full p-3 pl-10 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
++            />
++            <i class="fas fa-search absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"></i>
++          </div>
++        </div>
++        
++        <!-- Category Filter -->
++        <div>
++          <label for="category" class="block text-sm font-medium text-gray-700 mb-1">
++            Publication Type
++          </label>
++          <select 
++            id="category" 
++            class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
++          >
++            <option value="">All Types</option>
++            {categories.map((category) => (
++              <option value={category}>{category}</option>
++            ))}
++          </select>
++        </div>
++        
++        <!-- Year Filter -->
++        <div>
++          <label for="year" class="block text-sm font-medium text-gray-700 mb-1">
++            Publication Year
++          </label>
++          <select 
++            id="year" 
++            class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
++          >
++            <option value="">All Years</option>
++            {years.map((year) => (
++              <option value={year}>{year}</option>
++            ))}
++          </select>
++        </div>
++      </div>
++      
++      <div class="grid md:grid-cols-4 gap-4">
++        <!-- Sort Options -->
++        <div>
++          <label for="sort" class="block text-sm font-medium text-gray-700 mb-1">
++            Sort By
++          </label>
++          <select 
++            id="sort" 
++            class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
++          >
++            <option value="added-desc">Recently Added</option>
++            <option value="year-desc">Publication Year (Newest)</option>
++            <option value="year-asc">Publication Year (Oldest)</option>
++            <option value="title-asc">Title (A-Z)</option>
++            <option value="title-desc">Title (Z-A)</option>
++            <option value="category-asc">Type (A-Z)</option>
++          </select>
++        </div>
++        
++        <!-- Results per page -->
++        <div>
++          <label for="perPage" class="block text-sm font-medium text-gray-700 mb-1">
++            Show
++          </label>
++          <select 
++            id="perPage" 
++            class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
++          >
++            <option value="12">12 per page</option>
++            <option value="24">24 per page</option>
++            <option value="48">48 per page</option>
++            <option value="all">Show All</option>
++          </select>
++        </div>
++        
++        <!-- View Toggle -->
++        <div class="flex items-end">
++          <div class="flex bg-gray-100 rounded-lg p-1">
++            <button 
++              id="grid-view" 
++              class="px-4 py-2 rounded-md text-sm font-medium transition-colors bg-[#0033A0] text-white"
++              title="Grid View"
++            >
++              <i class="fas fa-th-large"></i>
++              <span class="ml-1 hidden sm:inline">Grid</span>
++            </button>
++            <button 
++              id="list-view" 
++              class="px-4 py-2 rounded-md text-sm font-medium transition-colors text-gray-600 hover:text-gray-800"
++              title="List View"
++            >
++              <i class="fas fa-list"></i>
++              <span class="ml-1 hidden sm:inline">List</span>
++            </button>
++          </div>
++        </div>
++        
++        <!-- Reset Filters -->
++        <div class="flex items-end">
++          <button 
++            id="reset-filters"
++            class="w-full px-4 py-3 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 transition-colors font-medium"
++          >
++            <i class="fas fa-undo mr-2"></i>
++            Reset Filters
++          </button>
++        </div>
++      </div>
++      
++      <!-- Active Filters Display -->
++      <div class="mt-4 flex flex-wrap gap-2" id="active-filters">
++        <!-- Active filters will be populated by JavaScript -->
++      </div>
++      
++      <!-- Results Count -->
++      <div class="mt-4 text-sm text-gray-600" id="results-count">
++        Showing <span id="showing-count">{publications.length}</span> of <span id="total-count">{publications.length}</span> publications
++      </div>
++    </div>
++
++    <!-- Publications Container -->
++    <div id="publications-container">
++      {publications.length === 0 ? (
++        <div class="text-center py-16 bg-white rounded-lg shadow-md">
++          <i class="fas fa-file-alt text-4xl text-gray-400 mb-4"></i>
++          <h3 class="text-xl font-medium text-gray-900">No publications found</h3>
++          <p class="mt-1 text-sm text-gray-500">No publications have been added recently. Please check back later.</p>
++        </div>
++      ) : (
++        <div id="publications-grid" class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
++          {publications.map(publication => (
++            <div
++              id={`pub-${publication.id}`}
++              class="publication-item scroll-mt-24"
++              data-title={publication.title.toLowerCase()}
++              data-category={categorizer(publication)}
++              data-created={publication.date_created || ''}
++              data-year={publication.publication_year}
++              data-authors={publication.author_id.map(a => 
++                `${a.authors_id.first_name} ${a.authors_id.last_name}`.toLowerCase()
++              ).join(' ')}
++              data-comments={(publication.comments || '').toLowerCase()}
++            >
++              <PublicationCard 
++                publication={publication}
++                categorizer={categorizer}
++                getCategoryColor={getCategoryColor}
++                getCategoryIcon={getCategoryIcon}
++              />
++            </div>
++          ))}
++        </div>
++      )}
++    </div>
++
++    <!-- Pagination -->
++    <div id="pagination" class="mt-8 flex justify-center">
++      <!-- Pagination will be populated by JavaScript -->
++    </div>
++
++    <!-- No Results Message (hidden by default) -->
++    <div id="no-results" class="hidden py-16 text-center bg-white rounded-lg shadow-md">
++      <i class="fas fa-search text-4xl text-gray-400 mb-4"></i>
++      <h3 class="text-xl font-medium text-gray-700">No publications found</h3>
++      <p class="text-gray-500 mt-2">Try adjusting your search criteria or filters</p>
++    </div>
++  </div>
++</BaseLayout>
++
++<script is:inline>
++  // Client-side search, filtering, and pagination (same as the other /pubs pages)
++  document.addEventListener('DOMContentLoaded', () => {
++    const searchInput = document.getElementById('search');
++    const categorySelect = document.getElementById('category');
++    const yearSelect = document.getElementById('year');
++    const sortSelect = document.getElementById('sort');
++    const perPageSelect = document.getElementById('perPage');
++    const publicationsContainer = document.getElementById('publications-container');
++    const publicationsGrid = document.getElementById('publications-grid');
++    const noResults = document.getElementById('no-results');
++    const activeFilters = document.getElementById('active-filters');
++    const gridViewBtn = document.getElementById('grid-view');
++    const listViewBtn = document.getElementById('list-view');
++    const resetBtn = document.getElementById('reset-filters');
++    const paginationContainer = document.getElementById('pagination');
++    const showingCount = document.getElementById('showing-count');
++    const totalCount = document.getElementById('total-count');
++    
++    let currentView = 'grid';
++    let currentPage = 1;
++    let filteredItems = [];
++    
++
++    // Handle anchor link on page load
++    function handleAnchorScroll() {
++      const hash = window.location.hash;
++      if (hash) {
++        const targetId = hash.substring(1); // Remove the #
++        const targetElement = document.getElementById(targetId);
++        
++        if (targetElement) {
++          // First, make sure all items are visible (set "Show All")
++          perPageSelect.value = 'all';
++          filterAndDisplay();
++          
++          // Wait a moment for the DOM to update, then scroll
++          setTimeout(() => {
++            targetElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
++            
++            // Add a highlight effect
++            targetElement.classList.add('ring-4', 'ring-blue-500', 'ring-opacity-50');
++            setTimeout(() => {
++              targetElement.classList.remove('ring-4', 'ring-blue-500', 'ring-opacity-50');
++            }, 2000);
++          }, 100);
++        }
++      }
++    }
++
++    // View toggle functionality
++    gridViewBtn.addEventListener('click', () => {
++      currentView = 'grid';
++      gridViewBtn.classList.add('bg-[#0033A0]', 'text-white');
++      gridViewBtn.classList.remove('text-gray-600');
++      listViewBtn.classList.remove('bg-[#0033A0]', 'text-white');
++      listViewBtn.classList.add('text-gray-600');
++      publicationsGrid.className = 'grid md:grid-cols-2 lg:grid-cols-3 gap-6';
++    });
++    
++    listViewBtn.addEventListener('click', () => {
++      currentView = 'list';
++      listViewBtn.classList.add('bg-[#0033A0]', 'text-white');
++      listViewBtn.classList.remove('text-gray-600');
++      gridViewBtn.classList.remove('bg-[#0033A0]', 'text-white');
++      gridViewBtn.classList.add('text-gray-600');
++      publicationsGrid.className = 'space-y-4';
++    });
++    
++    // Reset filters
++    resetBtn.addEventListener('click', () => {
++      searchInput.value = '';
++      categorySelect.value = '';
++      yearSelect.value = '';
++      sortSelect.value = 'added-desc';
++      perPageSelect.value = '12';
++      currentPage = 1;
++      filterAndDisplay();
++    });
++    
++    // Function to update active filter pills
++    function updateActiveFilters() {
++      activeFilters.innerHTML = '';
++      
++      const filters = [
++        { element: searchInput, label: 'Search', type: 'search' },
++        { element: categorySelect, label: 'Type', type: 'category' },
++        { element: yearSelect, label: 'Year', type: 'year' }
++      ];
++      
++      filters.forEach(filter => {
++        if (filter.element.value) {
++          const pill = document.createElement('div');
++          pill.className = 'px-3 py-1 rounded-full bg-blue-100 text-blue-800 text-sm flex items-center';
++          pill.innerHTML = `
++            <span>${filter.label}: ${filter.element.value}</span>
++            <button class="ml-2 text-blue-600 hover:text-blue-800" data-filter="${filter.type}">
++              <i class="fas fa-times"></i>
++            </button>
++          `;
++          activeFilters.appendChild(pill);
++          
++          // Add click handler to remove filter
++          pill.querySelector('button').addEventListener('click', () => {
++            filter.element.value = '';
++            currentPage = 1;
++            filterAndDisplay();
++          });
++        }
++      });
++    }
++    
++    // Function to filter, sort, and paginate
++    function filterAndDisplay() {
++      const searchTerm = searchInput.value.toLowerCase();
++      const selectedCategory = categorySelect.value;
++      const selectedYear = yearSelect.value;
++      const sortBy = sortSelect.value;
++      const perPage = perPageSelect.value;
++      
++      const items = Array.from(document.querySelectorAll('.publication-item'));
++      
++      // Filter items
++      filteredItems = items.filter(item => {
++        const title = item.getAttribute('data-title') || '';
++        const category = item.getAttribute('data-category') || '';
++        const year = item.getAttribute('data-year') || '';
++        const authors = item.getAttribute('data-authors') || '';
++        const comments = item.getAttribute('data-comments') || '';
++        
++        const matchesSearch = 
++          searchTerm === '' || 
++          title.includes(searchTerm) || 
++          authors.includes(searchTerm) ||
++          comments.includes(searchTerm);
++          
++        const matchesCategory = selectedCategory === '' || category === selectedCategory;
++        const matchesYear = selectedYear === '' || year === selectedYear;
++        
++        return matchesSearch && matchesCategory && matchesYear;
++      });
++      
++      // Sort filtered items
++      filteredItems.sort((a, b) => {
++        const titleA = a.getAttribute('data-title') || '';
++        const titleB = b.getAttribute('data-title') || '';
++        const yearA = parseInt(a.getAttribute('data-year')) || 0;
++        const yearB = parseInt(b.getAttribute('data-year')) || 0;
++        const categoryA = a.getAttribute('data-category') || '';
++        const categoryB = b.getAttribute('data-category') || '';
++        const createdA = a.getAttribute('data-created') || '';
++        const createdB = b.getAttribute('data-created') || '';
++        
++        switch (sortBy) {
++          case 'added-desc':
++            // ISO timestamps sort correctly as strings
++            return createdB.localeCompare(createdA);
++          case 'year-asc':
++            return yearA - yearB;
++          case 'year-desc':
++            return yearB - yearA;
++          case 'title-asc':
++            return titleA.localeCompare(titleB);
++          case 'title-desc':
++            return titleB.localeCompare(titleA);
++          case 'category-asc':
++            return categoryA.localeCompare(categoryB);
++          default:
++            return createdB.localeCompare(createdA);
++        }
++      });
++      
++      // Hide all items first
++      items.forEach(item => {
++        item.style.display = 'none';
++      });
++      
++      // Calculate pagination
++      const totalItems = filteredItems.length;
++      let itemsPerPage = perPage === 'all' ? totalItems : parseInt(perPage);
++      const totalPages = Math.ceil(totalItems / itemsPerPage);
++      
++      // Ensure current page is valid
++      if (currentPage > totalPages) {
++        currentPage = Math.max(1, totalPages);
++      }
++      
++      // Get items for current page
++      const startIndex = (currentPage - 1) * itemsPerPage;
++      const endIndex = Math.min(startIndex + itemsPerPage, totalItems);
++      const pageItems = filteredItems.slice(startIndex, endIndex);
++      
++      // Reorder and display items
++      pageItems.forEach(item => {
++        publicationsGrid.appendChild(item);
++        item.style.display = 'block';
++      });
++      
++      // Update counts
++      showingCount.textContent = pageItems.length;
++      totalCount.textContent = totalItems;
++      
++      // Update active filters
++      updateActiveFilters();
++      
++      // Update pagination
++      updatePagination(totalPages);
++      
++      // Toggle no results message
++      if (filteredItems.length === 0) {
++        publicationsContainer.style.display = 'none';
++        noResults.classList.remove('hidden');
++        paginationContainer.innerHTML = '';
++      } else {
++        publicationsContainer.style.display = 'block';
++        noResults.classList.add('hidden');
++      }
++    }
++    
++    // Function to update pagination controls
++    function updatePagination(totalPages) {
++      paginationContainer.innerHTML = '';
++      
++      if (totalPages <= 1) return;
++      
++      const nav = document.createElement('nav');
++      nav.className = 'flex items-center space-x-2';
++      
++      // Previous button
++      const prevBtn = document.createElement('button');
++      prevBtn.className = `px-3 py-2 rounded-md ${currentPage === 1 ? 'text-gray-400 cursor-not-allowed' : 'text-gray-700 hover:bg-gray-100'}`;
++      prevBtn.innerHTML = '<i class="fas fa-chevron-left"></i>';
++      prevBtn.setAttribute('aria-label', 'Previous page');
++      prevBtn.disabled = currentPage === 1;
++      prevBtn.addEventListener('click', () => {
++        if (currentPage > 1) {
++          currentPage--;
++          filterAndDisplay();
++          window.scrollTo({ top: 0, behavior: 'smooth' });
++        }
++      });
++      nav.appendChild(prevBtn);
++      
++      // Page numbers
++      const maxVisiblePages = 5;
++      let startPage = Math.max(1, currentPage - Math.floor(maxVisiblePages / 2));
++      let endPage = Math.min(totalPages, startPage + maxVisiblePages - 1);
++      
++      if (endPage - startPage + 1 < maxVisiblePages) {
++        startPage = Math.max(1, endPage - maxVisiblePages + 1);
++      }
++      
++      if (startPage > 1) {
++        const firstBtn = createPageButton(1);
++        nav.appendChild(firstBtn);
++        if (startPage > 2) {
++          const ellipsis = document.createElement('span');
++          ellipsis.className = 'px-2 text-gray-400';
++          ellipsis.textContent = '...';
++          nav.appendChild(ellipsis);
++        }
++      }
++      
++      for (let i = startPage; i <= endPage; i++) {
++        const pageBtn = createPageButton(i);
++        nav.appendChild(pageBtn);
++      }
++      
++      if (endPage < totalPages) {
++        if (endPage < totalPages - 1) {
++          const ellipsis = document.createElement('span');
++          ellipsis.className = 'px-2 text-gray-400';
++          ellipsis.textContent = '...';
++          nav.appendChild(ellipsis);
++        }
++        const lastBtn = createPageButton(totalPages);
++        nav.appendChild(lastBtn);
++      }
++      
++      // Next button
++      const nextBtn = document.createElement('button');
++      nextBtn.className = `px-3 py-2 rounded-md ${currentPage === totalPages ? 'text-gray-400 cursor-not-allowed' : 'text-gray-700 hover:bg-gray-100'}`;
++      nextBtn.innerHTML = '<i class="fas fa-chevron-right"></i>';
++      nextBtn.setAttribute('aria-label', 'Next page');
++      nextBtn.disabled = currentPage === totalPages;
++      nextBtn.addEventListener('click', () => {
++        if (currentPage < totalPages) {
++          currentPage++;
++          filterAndDisplay();
++          window.scrollTo({ top: 0, behavior: 'smooth' });
++        }
++      });
++      nav.appendChild(nextBtn);
++      
++      paginationContainer.appendChild(nav);
++    }
++    
++    function createPageButton(pageNum) {
++      const btn = document.createElement('button');
++      btn.className = `px-3 py-2 rounded-md ${pageNum === currentPage ? 'bg-[#0033A0] text-white' : 'text-gray-700 hover:bg-gray-100'}`;
++      btn.textContent = pageNum;
++      btn.addEventListener('click', () => {
++        currentPage = pageNum;
++        filterAndDisplay();
++        window.scrollTo({ top: 0, behavior: 'smooth' });
++      });
++      return btn;
++    }
++    
++    // Add event listeners
++    searchInput.addEventListener('input', () => {
++      currentPage = 1;
++      filterAndDisplay();
++    });
++    categorySelect.addEventListener('change', () => {
++      currentPage = 1;
++      filterAndDisplay();
++    });
++    yearSelect.addEventListener('change', () => {
++      currentPage = 1;
++      filterAndDisplay();
++    });
++    sortSelect.addEventListener('change', filterAndDisplay);
++    perPageSelect.addEventListener('change', () => {
++      currentPage = 1;
++      filterAndDisplay();
++    });
++    
++    // Initialize
++    filterAndDisplay();
++    
++    // Handle anchor scroll after page is ready
++    handleAnchorScroll();
++  });
++</script>
+\ No newline at end of file
+diff --git a/src/pages/search.astro b/src/pages/search.astro
+index f3afdb4..fc02e2e 100644
+--- a/src/pages/search.astro
++++ b/src/pages/search.astro
+@@ -42,6 +42,7 @@ const pageData = {
+         <option value="Organizations">Organizations</option>
+         <option value="Monitoring Networks">Monitoring</option>
+         <option value="Advisory Board">Advisory Board</option>
++        <option value="New Publications">New Publications</option>
+         <option value="Publications">Publications</option>
+       </select>
+     </div>

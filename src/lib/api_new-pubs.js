@@ -2,6 +2,8 @@
 // "New Publications": published pubs from the last N publication years,
 // ordered by when they were added to the pubs DB (date_created), newest first.
 
+import { getPubTypeLabel } from './api_publications.js';
+
 const DIRECTUS_URL = 'https://kgs.uky.edu/dpub';
 
 // How many publication years count as "new" (2 = this year + last year).
@@ -86,7 +88,7 @@ export const newPubsConfig = {
   activePage: 'newpubs',
 
   // Badge label = the pub type from the pubs DB
-  categorizer: (pub) => pub.type?.name || 'Publication',
+  categorizer: (pub) => getPubTypeLabel(pub),
 
   getCategoryColor: (category) => {
     const c = category.toLowerCase();
@@ -102,6 +104,7 @@ export const newPubsConfig = {
   getCategoryIcon: (category) => {
     const c = category.toLowerCase();
     if (c.includes('annual')) return 'fa-newspaper';
+    if (c.includes('external')) return 'fa-user-group';
     if (c.includes('fact')) return 'fa-info-circle';
     if (c.includes('map')) return 'fa-map';
     if (c.includes('thesis') || c.includes('dissertation')) return 'fa-graduation-cap';

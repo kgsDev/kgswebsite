@@ -1,6 +1,8 @@
 // src/pages/api/search-publications.json.js
 // API endpoint to search publications from the external database
 
+import { getPubTypeLabel } from '../../lib/api_publications.js';
+
 export const prerender = false;
 
 export async function GET({ request }) {
@@ -73,7 +75,7 @@ export async function GET({ request }) {
         .join('; ');
 
       // Format type
-      const type = item.type?.name || 'Publication';
+      const type = getPubTypeLabel(item);
 
       // Format sources
       const sources = (item.source || [])
