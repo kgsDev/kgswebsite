@@ -7,6 +7,15 @@ const DIRECTUS_URL = 'https://kgs.uky.edu/dpub';
 // How many publication years count as "new" (2 = this year + last year).
 export const NEW_PUBS_YEARS = 2;
 
+// For the first GRACE_MONTHS of the year, reach back one extra year so the
+// page isn't nearly empty in January (Jan–Jun 2027 shows 2025–2027; Jul on, 2026–2027).
+export const GRACE_MONTHS = 6;
+
+export function getMinYear(years = NEW_PUBS_YEARS, now = new Date()) {
+  const extra = now.getMonth() < GRACE_MONTHS ? 1 : 0; // getMonth(): Jan = 0
+  return now.getFullYear() - (years - 1) - extra;
+}
+
 const FIELDS = [
   'id',
   'status',
@@ -35,7 +44,7 @@ const FIELDS = [
  * @returns {Promise<Array>}
  */
 export async function fetchNewPublications({ years = NEW_PUBS_YEARS, limit = -1 } = {}) {
-  const minYear = new Date().getFullYear() - (years - 1);
+  const minYear = getMinYear(years);
 
   try {
     const params = new URLSearchParams({
@@ -71,8 +80,8 @@ export async function fetchNewPublications({ years = NEW_PUBS_YEARS, limit = -1 
 // ── Display helpers, shaped like the collection configs so PublicationCard can use them ──
 
 export const newPubsConfig = {
-  title: 'New Publications',
-  description: `Publications released by the Kentucky Geological Survey in the past ${NEW_PUBS_YEARS} years, most recently added first.`,
+  title: 'Recent Publications',
+  description: 'Recent publications from the Kentucky Geological Survey, most recently added first.',
   icon: 'fa-star',
   activePage: 'newpubs',
 
