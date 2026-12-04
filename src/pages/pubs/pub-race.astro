@@ -11,6 +11,8 @@
 // The two aren't linked, so authors are matched to staff by name (see matchAuthor).
 export const prerender = false;
 
+import { getPubTypeLabel } from '../../lib/api_publications.js';
+
 const SITE_DIRECTUS = (import.meta.env.PUBLIC_DIRECTUS_URL || '').replace(/\/$/, '');
 const PUBS_DIRECTUS = 'https://kgs.uky.edu/dpub';
 const TOP_N = 12; // bars visible at once
@@ -21,6 +23,29 @@ const TOP_N = 12; // bars visible at once
 const NAME_ALIASES: Record<string, string[]> = {
   // 'doug-curl': ['Douglas'],
 };
+
+// What counts as a map or a dataset, by pub type name from the pubs DB
+// (case-insensitive). Every other type counts as a publication.
+// The "What counts as what" panel at the bottom of the page lists each type
+// found and where it landed.
+const MAP_TYPES = [
+  'Map & Chart',                                 // mc
+  'Geologic Map Series',                         // gm
+  'Digitally Vectorized Geologic Quadrangles',   // dv
+];
+const DATA_TYPES = [
+  'Research Data',                               // rd
+];
+
+type Kind = 'pub' | 'map' | 'data';
+const KIND_INDEX: Record<Kind, number> = { pub: 0, map: 1, data: 2 };
+const KIND_BY_TYPE = new Map<string, Kind>([
+  ...MAP_TYPES.map((t) => [t.toLowerCase(), 'map'] as [string, Kind]),
+  ...DATA_TYPES.map((t) => [t.toLowerCase(), 'data'] as [string, Kind]),
+]);
+function kindOf(typeName?: string | null): Kind {
+  return KIND_BY_TYPE.get((typeName || '').trim().toLowerCase()) || 'pub';
+}
 
 // ── Name matching ────────────────────────────────────────────────────────────
 // Lowercase, strip accents, keep letters only. Last names lose spaces/hyphens/
@@ -38,11 +63,12 @@ const sameFirst = (a: string, b: string) =>
 
 type Racer = {
   id: string; name: string; slug: string; photo: string | null; initials: string;
-  firsts: string[]; byYear: Record<number, number>; total: number;
+  firsts: string[]; byYear: Record<number, [number, number, number]>; total: number;
 };
 
 let racers: Racer[] = [];
 let years: number[] = [];
+const typesSeen = new Map<string, { kind: Kind; count: number }>();
 let loadError = false;
 
 try {
@@ -54,7 +80,7 @@ try {
   const pubParams = new URLSearchParams({
     limit: '-1',
     fields: [
-      'id', 'publication_year', 'comments',
+      'id', 'publication_year', 'comments', 'type.name',
       'author_id.authors_id.id',
       'author_id.authors_id.first_name',
       'author_id.authors_id.middle_name',
@@ -142,8 +168,17 @@ try {
         if (r) people.add(r);
       }
     }
+    if (!people.size) continue;
+
+    const typeName = pub.type?.name ? getPubTypeLabel(pub) : '(no type)';
+    const kind = kindOf(pub.type?.name);
+    const seen = typesSeen.get(typeName) || { kind, count: 0 };
+    seen.count += 1;
+    typesSeen.set(typeName, seen);
+
     for (const r of people) {
-      r.byYear[year] = (r.byYear[year] || 0) + 1;
+      const counts = r.byYear[year] || (r.byYear[year] = [0, 0, 0]);
+      counts[KIND_INDEX[kind]] += 1;
       r.total += 1;
     }
   }
@@ -169,8 +204,17 @@ const clientData = {
   racers: racers.map(({ id, name, slug, photo, initials, byYear }) => ({ id, name, slug, photo, initials, byYear })),
 };
 
+const yearTotal = (c: number[]) => c[0] + c[1] + c[2];
 const bestYear = (r: Racer) =>
-  Object.entries(r.byYear).sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]))[0];
+  Object.entries(r.byYear)
+    .map(([y, c]) => [y, yearTotal(c)] as [string, number])
+    .sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]))[0];
+const kindTotals = (r: Racer) =>
+  Object.values(r.byYear).reduce((t, c) => [t[0] + c[0], t[1] + c[1], t[2] + c[2]], [0, 0, 0]);
+
+const KIND_LABEL: Record<Kind, string> = { pub: 'Publication', map: 'Map', data: 'Dataset' };
+const typeList = [...typesSeen.entries()]
+  .sort((a, b) => KIND_INDEX[a[1].kind] - KIND_INDEX[b[1].kind] || b[1].count - a[1].count);
 
 Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
 ---
@@ -239,12 +283,24 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
           <button type="button" id="all-years" class="btn btn-small">All years</button>
         </div>
 
+        <fieldset class="race-range race-view">
+          <legend class="range-label"><i class="fas fa-layer-group" aria-hidden="true"></i> Count</legend>
+          <label><input type="radio" name="view" value="all" checked /> Everything</label>
+          <label><input type="radio" name="view" value="pubs" /> No datasets or maps</label>
+          <label><input type="radio" name="view" value="vs" /> Pubs vs. maps</label>
+        </fieldset>
+
         <section
           class="race"
           id="race"
           role="img"
           aria-label={`Bar chart race of cumulative publications by KGS staff, ${years[0]} to ${years[years.length - 1]}. Final standings are in the table below.`}
         >
+          <div class="race-legend" id="legend" hidden>
+            <span><span class="swatch swatch-pub"></span> Publications</span>
+            <span><span class="swatch swatch-map"></span> Maps</span>
+            <span class="legend-note">Datasets not counted</span>
+          </div>
           <div class="lanes" id="lanes" style={`--rows: ${TOP_N}`}></div>
           <div class="ticker" aria-hidden="true">
             <span id="ticker-year">{years[0]}</span>
@@ -262,21 +318,41 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
           <summary id="standings-title">Full standings (table)</summary>
           <table>
             <thead>
-              <tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Publications</th><th scope="col">First pub</th><th scope="col">Busiest year</th></tr>
+              <tr>
+                <th scope="col">#</th><th scope="col">Name</th><th scope="col">Counted</th>
+                <th scope="col">Pubs</th><th scope="col">Maps</th><th scope="col">Datasets</th>
+                <th scope="col">First</th><th scope="col">Busiest year</th>
+              </tr>
             </thead>
             <tbody id="standings-body">
               {racers.map((r, i) => {
                 const [by, bc] = bestYear(r);
+                const [kp, km, kd] = kindTotals(r);
                 return (
                   <tr>
                     <td>{i + 1}</td>
                     <td><a href={`/staff/${r.slug}`}>{r.name}</a></td>
                     <td>{r.total}</td>
+                    <td>{kp}</td><td>{km}</td><td>{kd}</td>
                     <td>{Math.min(...Object.keys(r.byYear).map(Number))}</td>
                     <td>{by} ({bc})</td>
                   </tr>
                 );
               })}
+            </tbody>
+          </table>
+        </details>
+
+        <details class="standings types">
+          <summary>What counts as what</summary>
+          <p>Each pub type in the database, how it's counted, and how many staff pubs it covers.
+            To move a type, edit <code>MAP_TYPES</code> or <code>DATA_TYPES</code> at the top of the page.</p>
+          <table>
+            <thead><tr><th scope="col">Type</th><th scope="col">Counted as</th><th scope="col">Pubs</th></tr></thead>
+            <tbody>
+              {typeList.map(([name, t]) => (
+                <tr><td>{name}</td><td>{KIND_LABEL[t.kind]}</td><td>{t.count}</td></tr>
+              ))}
             </tbody>
           </table>
         </details>
@@ -310,6 +386,8 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       var toSel = document.getElementById('to');
       var singleBox = document.getElementById('single');
       var allBtn = document.getElementById('all-years');
+      var viewRadios = Array.prototype.slice.call(document.querySelectorAll('input[name="view"]'));
+      var legend = document.getElementById('legend');
       var subtitle = document.getElementById('race-subtitle');
       var standingsBody = document.getElementById('standings-body');
       var standingsTitle = document.getElementById('standings-title');
@@ -317,14 +395,29 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       var subEl = document.getElementById('ticker-sub');
       var tooltip = document.getElementById('tooltip');
 
-      // Running totals for every year up front: totals[yearIndex][racerIndex]
+      // Every count is a triple: [publications, maps, datasets]
+      var Z = [0, 0, 0];
+      function add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+      function sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+
+      // ── What counts (the Count toggle) ───────────────────────────────
+      //   all:  everything        pubs: publications only        vs: pubs + maps, split bars
+      var VIEWS = {
+        all:  { value: function (c) { return c[0] + c[1] + c[2]; }, noun: 'KGS publications' },
+        pubs: { value: function (c) { return c[0]; },               noun: 'KGS publications (no datasets or maps)' },
+        vs:   { value: function (c) { return c[0] + c[1]; },        noun: 'KGS publications and maps' },
+      };
+      var view = 'all';
+      function val(c) { return VIEWS[view].value(c); }
+
+      // Running totals for every year up front: totals[yearIndex][racerIndex] = [p, m, d]
       var totals = [];
-      var running = racers.map(function () { return 0; });
+      var running = racers.map(function () { return Z; });
       years.forEach(function (y) {
-        running = running.map(function (t, i) { return t + (racers[i].byYear[y] || 0); });
-        totals.push(running.slice());
+        running = running.map(function (t, i) { return add(t, racers[i].byYear[y] || Z); });
+        totals.push(running);
       });
-      var zeros = racers.map(function () { return 0; });
+      var zeros = racers.map(function () { return Z; });
 
       // ── The selected years ────────────────────────────────────────────
       // lo/hi are indexes into `years`. A bracket counts only pubs inside it:
@@ -333,20 +426,21 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       function base() { return lo > 0 ? totals[lo - 1] : zeros; }
       function inRange(idx) {
         var b = base();
-        return totals[idx].map(function (t, i) { return t - b[i]; });
+        return totals[idx].map(function (t, i) { return sub(t, b[i]); });
       }
       function rangeText() {
         return lo === hi ? String(years[lo]) : years[lo] + '–' + years[hi];
       }
 
       // One lane per racer, built once; each frame just moves and resizes them.
+      // The bar holds two segments: publications, then maps (only used in "Pubs vs. maps").
       var rows = racers.map(function (r) {
         var row = document.createElement('div');
         row.className = 'lane';
         row.innerHTML =
           '<span class="lane-name"></span>' +
           '<span class="lane-track">' +
-            '<span class="lane-bar"></span>' +
+            '<span class="lane-bar"><span class="seg seg-pub"></span><span class="seg seg-map"></span></span>' +
             '<span class="lane-runner">' +
               (r.photo
                 ? '<img alt="" loading="lazy" src="' + r.photo + '">'
@@ -359,6 +453,8 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         return {
           el: row,
           bar: row.querySelector('.lane-bar'),
+          pub: row.querySelector('.seg-pub'),
+          map: row.querySelector('.seg-map'),
           runner: row.querySelector('.lane-runner'),
           count: row.querySelector('.lane-count'),
         };
@@ -371,11 +467,12 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       // starting line for a single-year race).
       function render(idx, empty) {
         frame = idx;
-        var t = empty ? zeros : inRange(idx);
+        var c = empty ? zeros : inRange(idx);
+        var t = c.map(val);
         var order = racers.map(function (_, i) { return i; })
           .sort(function (a, b) { return t[b] - t[a] || racers[a].name.localeCompare(racers[b].name); });
         var max = Math.max(1, t[order[0]]);
-        var finalT = empty ? inRange(hi) : null;
+        var finalT = empty ? inRange(hi).map(val) : null;
 
         // Lanes ease into place over most of the step, so a full race reads as one motion
         document.documentElement.style.setProperty('--step', reduceMotion ? '0ms' : Math.round(interval * 0.9) + 'ms');
@@ -393,13 +490,20 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
           row.runner.style.left = len;
           row.count.style.left = len;
           row.count.textContent = t[ri];
+
+          // Split the bar between its segments by share of the counted total
+          var pubPart = view === 'vs' ? c[ri][0] : t[ri];
+          var mapPart = view === 'vs' ? c[ri][1] : 0;
+          row.pub.style.flexGrow = pubPart;
+          row.map.style.flexGrow = mapPart;
+          row.bar.classList.toggle('split', pubPart > 0 && mapPart > 0);
         });
 
         var year = years[idx];
-        var gainedThisYear = racers.reduce(function (n, r) { return n + (r.byYear[year] || 0); }, 0);
+        var gainedThisYear = racers.reduce(function (n, r) { return n + val(r.byYear[year] || Z); }, 0);
         yearEl.textContent = year;
         subEl.textContent = !empty && gainedThisYear
-          ? (lo === hi ? gainedThisYear + ' pubs' : '+' + gainedThisYear + ' this year')
+          ? (lo === hi ? gainedThisYear + ' counted' : '+' + gainedThisYear + ' this year')
           : '';
         scrub.value = year;
         if (hovered >= 0) showTip(hovered);
@@ -446,8 +550,8 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         render(years.indexOf(Number(scrub.value)));
       });
 
-      // ── Year controls ────────────────────────────────────────────────
-      function applyRange(autoplay) {
+      // ── Years + Count controls ───────────────────────────────────────
+      function apply(autoplay) {
         lo = years.indexOf(Number(fromSel.value));
         hi = singleBox.checked ? lo : years.indexOf(Number(toSel.value));
         if (hi < lo) { var swap = lo; lo = hi; hi = swap; }
@@ -459,15 +563,19 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         scrub.max = years[hi];
         scrub.disabled = lo === hi;
 
+        legend.hidden = view !== 'vs';
+        document.body.classList.toggle('view-vs', view === 'vs');
+
         subtitle.textContent = lo === hi
-          ? 'KGS publications by current staff in ' + years[lo] + '.'
-          : 'Running total of KGS publications by current staff, ' + rangeText() + '.';
+          ? VIEWS[view].noun + ' by current staff in ' + years[lo] + '.'
+          : 'Running total of ' + VIEWS[view].noun + ' by current staff, ' + rangeText() + '.';
         buildStandings();
 
-        // Keep the address shareable: ?from=2010&to=2015 (none when it's all years)
+        // Keep the address shareable: ?from=2010&to=2015&view=vs (only what isn't the default)
         var p = new URLSearchParams(location.search);
-        p.delete('from'); p.delete('to');
+        ['from', 'to', 'year', 'view'].forEach(function (k) { p.delete(k); });
         if (lo > 0 || hi < LAST) { p.set('from', years[lo]); p.set('to', years[hi]); }
+        if (view !== 'all') p.set('view', view);
         history.replaceState(null, '', location.pathname + (p.toString() ? '?' + p : ''));
 
         if (autoplay && !reduceMotion) {
@@ -481,28 +589,33 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       fromSel.addEventListener('change', function () {
         // Moving From past To drags To along instead of flipping the bracket
         if (!singleBox.checked && Number(fromSel.value) > Number(toSel.value)) toSel.value = fromSel.value;
-        applyRange(true);
+        apply(true);
       });
       toSel.addEventListener('change', function () {
         if (Number(toSel.value) < Number(fromSel.value)) fromSel.value = toSel.value;
-        applyRange(true);
+        apply(true);
       });
       singleBox.addEventListener('change', function () {
         // Unticking with From = To would leave a one-year bracket; open it back up to the end
         if (!singleBox.checked && fromSel.value === toSel.value) toSel.value = years[LAST];
-        applyRange(true);
+        apply(true);
       });
       allBtn.addEventListener('click', function () {
         singleBox.checked = false;
         fromSel.value = years[0];
         toSel.value = years[LAST];
-        applyRange(true);
+        apply(true);
+      });
+      viewRadios.forEach(function (radio) {
+        radio.addEventListener('change', function () {
+          if (radio.checked) { view = radio.value; apply(true); }
+        });
       });
 
       // ── Standings table for the bracket ──────────────────────────────
       function buildStandings() {
-        var t = inRange(hi);
-        var list = racers.map(function (r, i) { return { r: r, n: t[i] }; })
+        var c = inRange(hi);
+        var list = racers.map(function (r, i) { return { r: r, c: c[i], n: val(c[i]) }; })
           .filter(function (x) { return x.n > 0; })
           .sort(function (a, b) { return b.n - a.n || a.r.name.localeCompare(b.r.name); });
 
@@ -511,12 +624,12 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         list.forEach(function (x, i) {
           var first = null, busy = null;
           for (var k = lo; k <= hi; k++) {
-            var c = x.r.byYear[years[k]] || 0;
-            if (c && first === null) first = years[k];
-            if (c && (!busy || c > busy.c)) busy = { y: years[k], c: c };
+            var n = val(x.r.byYear[years[k]] || Z);
+            if (n && first === null) first = years[k];
+            if (n && (!busy || n > busy.n)) busy = { y: years[k], n: n };
           }
           var tr = document.createElement('tr');
-          var cells = [i + 1, null, x.n, first, busy.y + ' (' + busy.c + ')'];
+          var cells = [i + 1, null, x.n, x.c[0], x.c[1], x.c[2], first, busy.y + ' (' + busy.n + ')'];
           cells.forEach(function (v, ci) {
             var td = document.createElement('td');
             if (ci === 1) {
@@ -532,17 +645,20 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
           standingsBody.appendChild(tr);
         });
         if (!list.length) {
-          standingsBody.innerHTML = '<tr><td colspan="5">No staff publications in these years.</td></tr>';
+          standingsBody.innerHTML = '<tr><td colspan="8">Nothing counted for these years.</td></tr>';
         }
       }
 
       // Hover: who is this, and how did this year go for them
       function showTip(ri) {
         var r = racers[ri], y = years[frame];
-        var gained = r.byYear[y] || 0;
-        var count = inRange(frame)[ri];
+        var c = inRange(frame)[ri];
+        var gained = val(r.byYear[y] || Z);
         var span = lo === hi ? ' in ' + y : (lo > 0 ? ' from ' + years[lo] + ' through ' + y : ' through ' + y);
-        tooltip.innerHTML = '<strong></strong><br>' + count + ' pubs' + span +
+        var what = view === 'vs'
+          ? c[0] + ' pubs + ' + c[1] + ' maps'
+          : val(c) + (view === 'pubs' ? ' pubs' : ' items');
+        tooltip.innerHTML = '<strong></strong><br>' + what + span +
           (gained && lo !== hi ? ' &middot; +' + gained + ' in ' + y : '');
         tooltip.querySelector('strong').textContent = r.name;
         tooltip.hidden = false;
@@ -557,22 +673,31 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         row.el.addEventListener('pointerleave', function () { hovered = -1; tooltip.hidden = true; });
       });
 
-      // ── Start: pick up ?from= / ?to= (or ?year=) from the address ────
+      // ── Start: pick up ?from= / ?to= / ?year= / ?view= from the address ──
       var yr = Number(params.get('year'));
       var f = Number(params.get('from')) || yr;
       var t = Number(params.get('to')) || yr;
       if (years.indexOf(f) >= 0) fromSel.value = f;
       if (years.indexOf(t) >= 0) toSel.value = t;
       singleBox.checked = years.indexOf(yr) >= 0 || (years.indexOf(f) >= 0 && f === t);
+      if (VIEWS[params.get('view')]) {
+        view = params.get('view');
+        viewRadios.forEach(function (radio) { radio.checked = radio.value === view; });
+      }
 
       // Reduced motion (and not the lobby screen): open on the final standings; Play still works.
-      applyRange(!(reduceMotion && !displayMode));
+      apply(!(reduceMotion && !displayMode));
     })();
   </script>
 
   <style is:global>
     :root {
-      --blue: #0033A0;      /* Wildcat Blue */
+      --blue: #0033A0;      /* Wildcat Blue: text, buttons, outlines */
+      /* Bar colors. Checked as a pair with the dataviz palette validator
+         (lightness band, chroma, color-blind separation, contrast on white).
+         Wildcat Blue itself is too dark to sit next to another series. */
+      --series-pub: #1F5FCC;
+      --series-map: #E07A1F;
       --midnight: #1B365D;
       --ink: #1f2937;
       --ink-muted: #4b5563;
@@ -643,6 +768,37 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
     .race-range select:disabled { opacity: 0.45; }
     .race-range input[type="checkbox"] { width: 1.1em; height: 1.1em; accent-color: var(--blue); }
     .range-label { font-weight: 700; color: var(--midnight); }
+    fieldset.race-view { margin-top: -0.4rem; }
+    fieldset.race-view legend {
+      float: left;               /* keeps the legend inline with the radios */
+      margin-right: 0.25rem;
+      padding: 0;
+    }
+    .race-view input[type="radio"] { width: 1.05em; height: 1.05em; accent-color: var(--blue); }
+
+    .race-legend {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem 1.25rem;
+      margin: 0 0 0.75rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .race-legend[hidden] { display: none; }
+    .swatch {
+      display: inline-block;
+      width: 0.9em;
+      height: 0.9em;
+      margin-right: 0.35em;
+      vertical-align: -0.1em;
+      border-radius: 2px;
+    }
+    .swatch-pub { background: var(--series-pub); }
+    .swatch-map { background: var(--series-map); }
+    .legend-note { font-weight: 400; color: var(--ink-muted); font-size: 0.9em; }
+    .types p { color: var(--ink-muted); font-size: 0.9rem; }
+    .types code { font-size: 0.85em; }
     .range-label i { color: var(--blue); margin-right: 0.25em; }
     .btn-small { padding: 0.35rem 0.8rem; font-size: 0.9rem; }
     .speed { display: inline-flex; align-items: center; gap: 0.5em; font-weight: 600; color: var(--midnight); }
@@ -700,10 +856,19 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       height: min(1.4em, calc(var(--lane-h) * 0.42));
       width: 0;
       transform: translateY(-50%);
-      background: var(--blue);
+      display: flex;
+      overflow: hidden;              /* the rounded end clips whichever segment is last */
       border-radius: 0 4px 4px 0;
       transition: width var(--step) linear;
     }
+    .lane-bar.split { gap: 2px; }    /* surface gap between pubs and maps */
+    .seg {
+      flex: 0 1 0;
+      min-width: 0;
+      transition: flex-grow var(--step) linear;
+    }
+    .seg-pub { background: var(--series-pub); }
+    .seg-map { background: var(--series-map); }
     /* The runner: a photo riding the end of the bar */
     .lane-runner {
       position: absolute;
@@ -716,7 +881,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       overflow: hidden;
       background: #dbe4f3;
       border: 2px solid #fff;
-      box-shadow: 0 0 0 2px var(--blue), 0 3px 6px rgba(0, 0, 0, 0.2);
+      box-shadow: 0 0 0 2px var(--series-pub), 0 3px 6px rgba(0, 0, 0, 0.2);
       transition: left var(--step) linear;
     }
     .lane-runner img {
@@ -802,6 +967,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
     .display-mode .race-header p { font-size: 1.1em; }
     .display-mode .race-controls,
     .display-mode .race-range,
+    .display-mode .types,
     .display-mode .standings { display: none; }
     .display-mode .race { box-shadow: none; }
 
