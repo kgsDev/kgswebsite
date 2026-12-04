@@ -17,6 +17,8 @@ import {
 } from '../../lib/api_search_content';
 import { fetchAllAnnualReports } from '../../lib/api_annual-reports';
 import { fetchAllFactsheets } from '../../lib/api_factsheets';
+import { fetchNewPublications, newPubsConfig } from '../../lib/api_new-pubs';
+import { getCoverImageUrl } from '../../lib/api_publications';
 import { fetchAllEpisodes, stripHtml } from '../../lib/api_podcast';
 import { PODCAST_DEFAULT_IMAGE } from '../../lib/podcast_config';
 
@@ -308,10 +310,14 @@ export async function GET() {
     console.error('Error indexing news:', error);
   }
 
+  // Pub ids already indexed as annual reports / fact sheets, so New Publications doesn't repeat them
+  const indexedPubIds = new Set();
+
   // ===== ANNUAL REPORTS =====
   try {
     const annualReports = await fetchAllAnnualReports();
     annualReports.forEach(report => {
+      indexedPubIds.add(report.id);
       searchIndex.push({
         title: report.title,
         url: `/pubs/annual-reports#report-${report.id || report.slug}`, // Add unique anchor
@@ -335,6 +341,7 @@ export async function GET() {
   try {
     const factsheets = await fetchAllFactsheets();
     factsheets.forEach(sheet => {
+      indexedPubIds.add(sheet.id);
       searchIndex.push({
         title: sheet.title,
         url: `/pubs/factsheets#fact-${sheet.id || sheet.slug}`, // Add unique anchor
@@ -352,6 +359,34 @@ export async function GET() {
     });
   } catch (error) {
     console.error('Error indexing factsheets:', error);
+  }
+
+  // ===== NEW PUBLICATIONS =====
+  try {
+    const newPubs = await fetchNewPublications();
+    newPubs
+      .filter(pub => !indexedPubIds.has(pub.id))
+      .forEach(pub => {
+        const type = newPubsConfig.categorizer(pub);
+        searchIndex.push({
+          title: pub.title,
+          url: `/pubs/new#pub-${pub.id}`, // new.astro scrolls to and highlights this card
+          content: [
+            pub.title,
+            pub.author_id?.map(a => `${a.authors_id.first_name} ${a.authors_id.last_name}`).join(' ') || '',
+            pub.comments || '',
+            type,
+            pub.series || '',
+            pub.publication_year
+          ].join(' '),
+          type: 'new_publication',
+          category: 'New Publications',
+          subtitle: `${type} · ${pub.publication_year}`,
+          image: getCoverImageUrl(pub.cover) // full URL to the pubs DB, so imageSrc() passes it through
+        });
+      });
+  } catch (error) {
+    console.error('Error indexing new publications:', error);
   }
 
   // ===== PODCAST EPISODES =====

@@ -1,0 +1,283 @@
+---
+// src/pages/pubs/new-digital-display.astro
+// Lobby-screen version of /pubs/new: newest-added pubs as cover cards, no controls.
+export const prerender = false;
+
+import DigitalDisplayLayout from '../../layouts/DigitalDisplayLayout.astro';
+import { getCoverImageUrl, formatAuthors } from '../../lib/api_publications.js';
+import {
+  fetchNewPublications,
+  newPubsConfig,
+  isRecentlyAdded,
+  formatAddedDate,
+} from '../../lib/api_new-pubs.js';
+
+const MAX_PUBS = 12;          // 3 columns x 4 rows
+const NEW_BADGE_DAYS = 30;    // "NEW" ribbon for pubs added within this many days
+
+const pubs = await fetchNewPublications({ limit: MAX_PUBS });
+
+const cleanTitle = (t = '') =>
+  t.replace(/:\s*KGS\s*(Fact\s*Sheet|Factsheet|Pamphlet|Publication)\s*$/i, '').trim();
+
+// Same Tailwind color names PublicationCard uses
+const badgeColors = {
+  blue:   'bg-blue-100 text-blue-800',
+  green:  'bg-green-100 text-green-800',
+  cyan:   'bg-cyan-100 text-cyan-800',
+  purple: 'bg-purple-100 text-purple-800',
+  amber:  'bg-amber-100 text-amber-800',
+  gray:   'bg-gray-100 text-gray-800',
+};
+---
+
+<DigitalDisplayLayout
+  title="New Publications Display"
+  headerTitle="New KGS Publications"
+  description="Recently released Kentucky Geological Survey publications."
+  noticeStyle="both"
+  qrCodeUrl="/assets/qr-new-pubs.png"
+  qrCodeLabel="Scan to Download<br>New Publications"
+  bannerText=""
+  watermarkText="NEW PUBLICATIONS"
+  watermarkSubtext="Scan QR Code to Download">
+
+  <meta slot="head" name="robots" content="noindex" />
+
+  <div class="pubs-display">
+    <h2 class="display-section-title">
+      <i class="fas fa-book-open" aria-hidden="true"></i>
+      Recently Released
+    </h2>
+
+    {/* Wrapper always renders so the refresh script can swap its contents */}
+    <div id="pubs-grid">
+      {pubs.length > 0 ? (
+        <ul class="pubs-grid" role="list">
+          {pubs.map((pub) => {
+            const type = newPubsConfig.categorizer(pub);
+            const color = badgeColors[newPubsConfig.getCategoryColor(type)] || badgeColors.gray;
+            const typeIcon = newPubsConfig.getCategoryIcon(type);
+            const coverUrl = pub.cover ? getCoverImageUrl(pub.cover).replace('width=400', 'width=700') : null;
+            const authors = formatAuthors(pub.author_id);
+
+            return (
+              <li class="pub-card">
+                <div class="pub-cover">
+                  {coverUrl ? (
+                    <img src={coverUrl} alt="" loading="eager" />
+                  ) : (
+                    <i class={`fas ${typeIcon} pub-cover-icon`} aria-hidden="true"></i>
+                  )}
+
+                  {isRecentlyAdded(pub, NEW_BADGE_DAYS) && <span class="new-ribbon">NEW</span>}
+
+                  {pub.publication_year && (
+                    <span class="year-badge">{pub.publication_year}</span>
+                  )}
+                </div>
+
+                <div class="pub-body">
+                  <span class={`type-badge ${color}`}>
+                    <i class={`fas ${typeIcon}`} aria-hidden="true"></i>
+                    {type}
+                  </span>
+
+                  <h3 class="pub-title">{cleanTitle(pub.title)}</h3>
+
+                  {authors && <p class="pub-authors">{authors}</p>}
+
+                  <p class="pub-meta">
+                    {(pub.series || pub.issue) && (
+                      <span>{[pub.series && `Series ${pub.series}`, pub.issue && `Issue ${pub.issue}`].filter(Boolean).join(' · ')}</span>
+                    )}
+                    {pub.date_created && (
+                      <span><i class="fas fa-calendar-plus" aria-hidden="true"></i> Added {formatAddedDate(pub.date_created)}</span>
+                    )}
+                  </p>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div class="empty-state">
+          <i class="fas fa-book text-6xl text-gray-300 mb-4" aria-hidden="true"></i>
+          <p>No new publications right now</p>
+        </div>
+      )}
+    </div>
+  </div>
+</DigitalDisplayLayout>
+
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+
+<script is:inline>
+  // Swap in fresh pubs every 30 minutes without a full reload
+  // (the rotator already reloads everything once a day).
+  (function () {
+    var REFRESH_MS = 30 * 60 * 1000;
+    setInterval(async function () {
+      try {
+        var res = await fetch(location.href, { cache: 'no-store' });
+        if (!res.ok) return;
+        var doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+        var fresh = doc.getElementById('pubs-grid');
+        var current = document.getElementById('pubs-grid');
+        if (fresh && current && fresh.innerHTML !== current.innerHTML) {
+          current.innerHTML = fresh.innerHTML;
+        }
+      } catch (e) {
+        // Network blip: keep what's on screen, try again next interval.
+      }
+    }, REFRESH_MS);
+  })();
+</script>
+
+<style>
+  .pubs-display {
+    max-width: 2200px;
+    margin: 0 auto;
+    padding: 2.5rem 4rem 18rem;   /* bottom room so the floating QR code doesn't cover the last row */
+  }
+
+  .display-section-title {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+    font-size: 2.25rem;
+    font-weight: 700;
+    color: #1B365D;
+    margin: 0 0 1.75rem;
+  }
+  .display-section-title i { color: #0033A0; }
+
+  .pubs-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .pubs-grid li::before, .pubs-grid li::marker { content: none; }
+
+  .pub-card {
+    display: flex;
+    flex-direction: column;
+    background: #fff;
+    border: 2px solid #e5e7eb;
+    border-top: 6px solid #0033A0;
+    border-radius: 0.75rem;
+    overflow: hidden;
+    box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.08);
+  }
+
+  /* Covers are portrait pages: show the whole thing on a neutral backdrop */
+  .pub-cover {
+    position: relative;
+    height: 26rem;
+    background: linear-gradient(135deg, #f3f4f6 0%, #e5e7eb 100%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1.25rem;
+  }
+  .pub-cover img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.18);
+  }
+  .pub-cover-icon { font-size: 5rem; color: #9ca3af; }
+
+  .year-badge {
+    position: absolute;
+    top: 0.9rem;
+    left: 0.9rem;
+    background: #0033A0;
+    color: #fff;
+    font-size: 1.25rem;
+    font-weight: 700;
+    padding: 0.35rem 0.85rem;
+    border-radius: 0.5rem;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2);
+  }
+
+  .new-ribbon {
+    position: absolute;
+    top: 0.9rem;
+    right: 0.9rem;
+    background: #b91c1c;      /* white on red-700: 6.5:1 contrast */
+    color: #fff;
+    font-size: 1.1rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    padding: 0.35rem 0.85rem;
+    border-radius: 0.5rem;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.2);
+  }
+
+  .pub-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.6rem;
+    padding: 1.25rem 1.5rem 1.5rem;
+    flex-grow: 1;
+  }
+
+  .type-badge {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: 1rem;
+    font-weight: 600;
+    padding: 0.3rem 0.8rem;
+    border-radius: 9999px;
+  }
+
+  .pub-title {
+    font-size: 1.45rem;
+    font-weight: 700;
+    color: #1B365D;
+    line-height: 1.25;
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pub-authors {
+    font-size: 1.1rem;
+    color: #374151;
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .pub-meta {
+    margin: auto 0 0;
+    padding-top: 0.75rem;
+    border-top: 1px solid #f1f5f9;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1.25rem;
+    font-size: 1rem;
+    color: #4b5563;
+  }
+  .pub-meta i { color: #0033A0; margin-right: 0.3rem; }
+
+  .empty-state {
+    text-align: center;
+    padding: 5rem 0;
+    background: #fff;
+    border: 2px solid #e5e7eb;
+    border-radius: 0.75rem;
+    font-size: 1.25rem;
+    color: #6b7280;
+  }
+</style>

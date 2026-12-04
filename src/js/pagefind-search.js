@@ -142,6 +142,7 @@ function getIcon(type) {
     annual_report: 'fa-file-pdf',
     factsheet: 'fa-file-alt',
     publication: 'fa-book',
+    new_publication: 'fa-star',
     podcast: 'fa-podcast'
   };
   return icons[type] || 'fa-file';
