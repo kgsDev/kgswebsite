@@ -1,0 +1,647 @@
+---
+// src/pages/fun/pub-race.astro
+// Unlinked, just-for-fun page: a "bar chart race" of cumulative KGS publications
+// per current staff member, year by year, with each person's photo riding the end
+// of their bar.
+//
+//   /fun/pub-race            → interactive (play / pause / scrub / speed)
+//   /fun/pub-race?display=1  → no controls, plays on a loop (drop it in the rotator)
+//
+// Staff come from the website Directus; pubs and authors from the pubs DB.
+// The two aren't linked, so authors are matched to staff by name (see matchAuthor).
+export const prerender = false;
+
+const SITE_DIRECTUS = (import.meta.env.PUBLIC_DIRECTUS_URL || '').replace(/\/$/, '');
+const PUBS_DIRECTUS = 'https://kgs.uky.edu/dpub';
+const TOP_N = 12; // bars visible at once
+
+// Extra first names to accept for someone, keyed by staff slug — for when their
+// pubs use a different first name than the staff directory (e.g. 'Douglas' vs 'Doug').
+// Names are compared case-insensitively.
+const NAME_ALIASES: Record<string, string[]> = {
+  // 'doug-curl': ['Douglas'],
+};
+
+// ── Name matching ────────────────────────────────────────────────────────────
+// Lowercase, strip accents, keep letters only. Last names lose spaces/hyphens/
+// apostrophes ("O'Dell" = "odell"); first names split into tokens ("J. Richard" → j, richard).
+// `?? ''` (not a default param): Directus sends null for empty names, and
+// defaults only kick in for undefined.
+const letters = (s?: string | null) =>
+  (s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const normLast = (s?: string | null) => letters(s).replace(/[^a-z]/g, '');
+const firstTokens = (s?: string | null) => letters(s).replace(/[^a-z]+/g, ' ').trim().split(' ').filter(Boolean);
+
+// "Doug" ~ "Douglas", "Chris" ~ "Christopher": one name starts with the other (3+ letters)
+const sameFirst = (a: string, b: string) =>
+  a === b || (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a)));
+
+type Racer = {
+  id: string; name: string; slug: string; photo: string | null; initials: string;
+  firsts: string[]; byYear: Record<number, number>; total: number;
+};
+
+let racers: Racer[] = [];
+let years: number[] = [];
+let loadError = false;
+
+try {
+  const staffParams = new URLSearchParams({
+    limit: '-1',
+    fields: 'id,first_name,last_name,slug,photo',
+    filter: JSON.stringify({ status: { _eq: 'active' } }),
+  });
+  const pubParams = new URLSearchParams({
+    limit: '-1',
+    fields: [
+      'id', 'publication_year', 'comments',
+      'author_id.authors_id.id',
+      'author_id.authors_id.first_name',
+      'author_id.authors_id.middle_name',
+      'author_id.authors_id.last_name',
+    ].join(','),
+    filter: JSON.stringify({
+      _and: [
+        { status: { _eq: 'published' } },
+        { publication_year: { _nnull: true } },
+      ],
+    }),
+  });
+
+  const [staffRes, pubsRes] = await Promise.all([
+    fetch(`${SITE_DIRECTUS}/items/staff?${staffParams}`),
+    fetch(`${PUBS_DIRECTUS}/items/publications?${pubParams}`),
+  ]);
+  if (!staffRes.ok) throw new Error(`staff ${staffRes.status}`);
+  if (!pubsRes.ok) throw new Error(`publications ${pubsRes.status}`);
+
+  const staff = (await staffRes.json()).data || [];
+  const pubs = (await pubsRes.json()).data || [];
+
+  // Staff indexed by normalized last name
+  const byLast = new Map<string, Racer[]>();
+  for (const s of staff) {
+    if (!s.first_name || !s.last_name) continue;
+    const firsts = [s.first_name, ...(NAME_ALIASES[s.slug] || [])].flatMap(firstTokens);
+    const racer: Racer = {
+      id: String(s.id),
+      name: `${s.first_name} ${s.last_name}`,
+      slug: s.slug,
+      photo: s.photo
+        ? `${SITE_DIRECTUS}/assets/${s.photo}?width=96&height=128&fit=cover&quality=75`
+        : null,
+      initials: `${s.first_name[0]}${s.last_name[0]}`.toUpperCase(),
+      firsts,
+      byYear: {},
+      total: 0,
+    };
+    const key = normLast(s.last_name);
+    byLast.set(key, [...(byLast.get(key) || []), racer]);
+  }
+
+  // A pubs-DB author → one staff member, or null if no match / ambiguous.
+  // Full first-name match wins; an initial-only author ("J. Smith") counts only
+  // when exactly one staff member with that last name has that initial.
+  const matchCache = new Map<string, Racer | null>();
+  function matchAuthor(a: any): Racer | null {
+    const cacheKey = String(a.id ?? `${a.first_name}|${a.middle_name}|${a.last_name}`);
+    if (matchCache.has(cacheKey)) return matchCache.get(cacheKey)!;
+
+    let result: Racer | null = null;
+    const candidates = byLast.get(normLast(a.last_name)) || [];
+    if (candidates.length) {
+      const tokens = [...firstTokens(a.first_name), ...firstTokens(a.middle_name)];
+      const full = candidates.filter((r) =>
+        tokens.some((t) => t.length > 1 && r.firsts.some((f) => sameFirst(t, f))));
+      if (full.length === 1) {
+        result = full[0];
+      } else if (full.length === 0) {
+        // Only for an author whose first name IS an initial — "Rachel Smith" must
+        // not fall through and match staff member "Richard Smith" on the R.
+        const first = firstTokens(a.first_name)[0];
+        if (first?.length === 1) {
+          const byInitial = candidates.filter((r) => r.firsts[0]?.[0] === first);
+          if (byInitial.length === 1) result = byInitial[0];
+        }
+      }
+    }
+    matchCache.set(cacheKey, result);
+    return result;
+  }
+
+  for (const pub of pubs) {
+    if ((pub.comments || '').toLowerCase().includes('superseded by')) continue;
+    const year = parseInt(pub.publication_year, 10);
+    if (!year) continue;
+
+    // A Set so someone listed twice on one pub still counts once
+    const people = new Set<Racer>();
+    for (const link of pub.author_id || []) {
+      if (link?.authors_id) {
+        const r = matchAuthor(link.authors_id);
+        if (r) people.add(r);
+      }
+    }
+    for (const r of people) {
+      r.byYear[year] = (r.byYear[year] || 0) + 1;
+      r.total += 1;
+    }
+  }
+
+  racers = [...byLast.values()].flat().filter((r) => r.total > 0)
+    .sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+
+  if (racers.length) {
+    const firstYear = Math.min(...racers.flatMap((r) => Object.keys(r.byYear).map(Number)));
+    const lastYear = Math.max(new Date().getFullYear(),
+      ...racers.flatMap((r) => Object.keys(r.byYear).map(Number)));
+    for (let y = firstYear; y <= lastYear; y++) years.push(y);
+  }
+} catch (err) {
+  console.error('pub-race:', err);
+  loadError = true;
+}
+
+// Only what the browser needs
+const clientData = {
+  topN: TOP_N,
+  years,
+  racers: racers.map(({ id, name, photo, initials, byYear }) => ({ id, name, photo, initials, byYear })),
+};
+
+const bestYear = (r: Racer) =>
+  Object.entries(r.byYear).sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]))[0];
+
+Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
+---
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>The Pub Race - Kentucky Geological Survey</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.2/css/all.min.css">
+</head>
+<body>
+  <main class="race-page">
+    <header class="race-header">
+      <h1><i class="fas fa-flag-checkered" aria-hidden="true"></i> The Pub Race</h1>
+      <p>Running total of KGS publications by current staff, year by year.</p>
+    </header>
+
+    {loadError || racers.length === 0 ? (
+      <p class="race-empty">The race is rained out — couldn't load staff or publication data. Try again later.</p>
+    ) : (
+      <>
+        <div class="race-controls" id="controls">
+          <button type="button" id="play" class="btn btn-primary">
+            <i class="fas fa-pause" aria-hidden="true"></i> <span>Pause</span>
+          </button>
+          <button type="button" id="restart" class="btn">
+            <i class="fas fa-rotate-left" aria-hidden="true"></i> Restart
+          </button>
+          <label class="speed">
+            Speed
+            <select id="speed">
+              <option value="1600">Slow</option>
+              <option value="900" selected>Normal</option>
+              <option value="450">Fast</option>
+            </select>
+          </label>
+          <label class="scrub">
+            <span class="visually-hidden">Year</span>
+            <input type="range" id="scrub" min={years[0]} max={years[years.length - 1]} step="1" value={years[0]} />
+          </label>
+        </div>
+
+        <section
+          class="race"
+          id="race"
+          role="img"
+          aria-label={`Bar chart race of cumulative publications by KGS staff, ${years[0]} to ${years[years.length - 1]}. Final standings are in the table below.`}
+        >
+          <div class="lanes" id="lanes" style={`--rows: ${TOP_N}`}></div>
+          <div class="ticker" aria-hidden="true">
+            <span id="ticker-year">{years[0]}</span>
+            <span class="ticker-sub" id="ticker-sub"></span>
+          </div>
+          <div class="tooltip" id="tooltip" hidden></div>
+        </section>
+
+        <p class="race-note">
+          Counts published KGS publications listing a current staff member as an author, matched to the
+          staff directory by name. Each pub counts once per person, however many authors it has.
+        </p>
+
+        <details class="standings">
+          <summary>Full standings (table)</summary>
+          <table>
+            <thead>
+              <tr><th scope="col">#</th><th scope="col">Name</th><th scope="col">Publications</th><th scope="col">First pub</th><th scope="col">Busiest year</th></tr>
+            </thead>
+            <tbody>
+              {racers.map((r, i) => {
+                const [by, bc] = bestYear(r);
+                return (
+                  <tr>
+                    <td>{i + 1}</td>
+                    <td><a href={`/staff/${r.slug}`}>{r.name}</a></td>
+                    <td>{r.total}</td>
+                    <td>{Math.min(...Object.keys(r.byYear).map(Number))}</td>
+                    <td>{by} ({bc})</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </details>
+      </>
+    )}
+  </main>
+
+  <script type="application/json" id="race-data" set:html={JSON.stringify(clientData).replace(/</g, '\\u003c')}></script>
+
+  <script is:inline>
+    (function () {
+      var dataEl = document.getElementById('race-data');
+      var lanes = document.getElementById('lanes');
+      if (!dataEl || !lanes) return;
+
+      var data = JSON.parse(dataEl.textContent);
+      var years = data.years, racers = data.racers, TOP_N = data.topN;
+      if (!years.length) return;
+
+      var params = new URLSearchParams(location.search);
+      var displayMode = params.get('display') === '1';
+      var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (displayMode) document.body.classList.add('display-mode');
+
+      var playBtn = document.getElementById('play');
+      var restartBtn = document.getElementById('restart');
+      var speedSel = document.getElementById('speed');
+      var scrub = document.getElementById('scrub');
+      var yearEl = document.getElementById('ticker-year');
+      var subEl = document.getElementById('ticker-sub');
+      var tooltip = document.getElementById('tooltip');
+
+      // Running totals for every year up front: totals[yearIndex][racerIndex]
+      var totals = [];
+      var running = racers.map(function () { return 0; });
+      years.forEach(function (y) {
+        running = running.map(function (t, i) { return t + (racers[i].byYear[y] || 0); });
+        totals.push(running.slice());
+      });
+
+      // One lane per racer, built once; each frame just moves and resizes them.
+      var rows = racers.map(function (r) {
+        var row = document.createElement('div');
+        row.className = 'lane';
+        row.innerHTML =
+          '<span class="lane-name"></span>' +
+          '<span class="lane-track">' +
+            '<span class="lane-bar"></span>' +
+            '<span class="lane-runner">' +
+              (r.photo
+                ? '<img alt="" loading="lazy" src="' + r.photo + '">'
+                : '<span class="lane-initials">' + r.initials + '</span>') +
+            '</span>' +
+            '<span class="lane-count">0</span>' +
+          '</span>';
+        row.querySelector('.lane-name').textContent = r.name;
+        lanes.appendChild(row);
+        return {
+          el: row,
+          bar: row.querySelector('.lane-bar'),
+          runner: row.querySelector('.lane-runner'),
+          count: row.querySelector('.lane-count'),
+        };
+      });
+
+      var frame = 0, playing = false, timer = null, hovered = -1;
+      var interval = Number(speedSel.value);
+
+      function render(idx) {
+        frame = idx;
+        var t = totals[idx];
+        var order = racers.map(function (_, i) { return i; })
+          .sort(function (a, b) { return t[b] - t[a] || racers[a].name.localeCompare(racers[b].name); });
+        var max = Math.max(1, t[order[0]]);
+
+        // Lanes ease into place over most of the step, so a full race reads as one motion
+        document.documentElement.style.setProperty('--step', reduceMotion ? '0ms' : Math.round(interval * 0.9) + 'ms');
+
+        order.forEach(function (ri, rank) {
+          var row = rows[ri];
+          var visible = rank < TOP_N && t[ri] > 0;
+          var share = t[ri] / max;
+          // Bar length leaves room at the end for the photo and the count
+          var len = 'calc((100% - 6.5em) * ' + share.toFixed(4) + ')';
+          row.el.style.transform = 'translateY(calc(' + Math.min(rank, TOP_N) + ' * var(--lane-h)))';
+          row.el.classList.toggle('off', !visible);
+          row.bar.style.width = len;
+          row.runner.style.left = len;
+          row.count.style.left = len;
+          row.count.textContent = t[ri];
+        });
+
+        var year = years[idx];
+        var gainedThisYear = racers.reduce(function (n, r) { return n + (r.byYear[year] || 0); }, 0);
+        yearEl.textContent = year;
+        subEl.textContent = gainedThisYear ? '+' + gainedThisYear + ' this year' : '';
+        scrub.value = year;
+        if (hovered >= 0) showTip(hovered);
+      }
+
+      function step() {
+        if (frame < years.length - 1) {
+          render(frame + 1);
+          timer = setTimeout(step, interval);
+        } else if (displayMode) {
+          // Hold the final standings, then go again
+          timer = setTimeout(function () { render(0); timer = setTimeout(step, interval * 2); }, 10000);
+        } else {
+          setPlaying(false);
+        }
+      }
+
+      function setPlaying(on) {
+        playing = on;
+        clearTimeout(timer);
+        playBtn.querySelector('i').className = on ? 'fas fa-pause' : 'fas fa-play';
+        playBtn.querySelector('span').textContent = on ? 'Pause' : 'Play';
+        if (on) {
+          if (frame >= years.length - 1) render(0);
+          timer = setTimeout(step, interval);
+        }
+      }
+
+      playBtn.addEventListener('click', function () { setPlaying(!playing); });
+      restartBtn.addEventListener('click', function () { render(0); setPlaying(true); });
+      speedSel.addEventListener('change', function () {
+        interval = Number(speedSel.value);
+        if (playing) setPlaying(true);
+      });
+      scrub.addEventListener('input', function () {
+        setPlaying(false);
+        render(years.indexOf(Number(scrub.value)));
+      });
+
+      // Hover: who is this, and how did this year go for them
+      function showTip(ri) {
+        var r = racers[ri], y = years[frame];
+        var gained = r.byYear[y] || 0;
+        tooltip.innerHTML = '<strong></strong><br>' + totals[frame][ri] + ' pubs through ' + y +
+          (gained ? ' &middot; +' + gained + ' in ' + y : '');
+        tooltip.querySelector('strong').textContent = r.name;
+        tooltip.hidden = false;
+      }
+      rows.forEach(function (row, ri) {
+        row.el.addEventListener('pointerenter', function () { hovered = ri; showTip(ri); });
+        row.el.addEventListener('pointermove', function (e) {
+          var box = lanes.parentElement.getBoundingClientRect();
+          tooltip.style.left = (e.clientX - box.left + 16) + 'px';
+          tooltip.style.top = (e.clientY - box.top + 16) + 'px';
+        });
+        row.el.addEventListener('pointerleave', function () { hovered = -1; tooltip.hidden = true; });
+      });
+
+      if (reduceMotion && !displayMode) {
+        // Start on the final standings; Play still runs the race if wanted.
+        render(years.length - 1);
+        setPlaying(false);
+      } else {
+        render(0);
+        setPlaying(true);
+      }
+    })();
+  </script>
+
+  <style is:global>
+    :root {
+      --blue: #0033A0;      /* Wildcat Blue */
+      --midnight: #1B365D;
+      --ink: #1f2937;
+      --ink-muted: #4b5563;
+      --rule: #e5e7eb;
+      --lane-h: 3.4em;
+      --step: 800ms;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      color: var(--ink);
+      background: #f8fafc;
+    }
+
+    .race-page {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem 3rem;
+    }
+    .race-header h1 {
+      margin: 0;
+      font-size: 2.25rem;
+      font-weight: 800;
+      color: var(--midnight);
+    }
+    .race-header h1 i { color: var(--blue); margin-right: 0.3em; }
+    .race-header p { margin: 0.4rem 0 1.25rem; color: var(--ink-muted); font-size: 1.05rem; }
+
+    .race-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.75rem 1rem;
+      margin-bottom: 1rem;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45em;
+      padding: 0.5rem 1rem;
+      font: inherit;
+      font-weight: 600;
+      color: var(--midnight);
+      background: #fff;
+      border: 1px solid #cbd5e1;
+      border-radius: 0.5rem;
+      cursor: pointer;
+    }
+    .btn-primary { color: #fff; background: var(--blue); border-color: var(--blue); }
+    .btn:focus-visible, select:focus-visible, input:focus-visible {
+      outline: 3px solid #4CBCC0;
+      outline-offset: 2px;
+    }
+    .speed { display: inline-flex; align-items: center; gap: 0.5em; font-weight: 600; color: var(--midnight); }
+    .speed select { font: inherit; padding: 0.4rem 0.5rem; border: 1px solid #cbd5e1; border-radius: 0.5rem; }
+    .scrub { flex: 1 1 14rem; }
+    .scrub input { width: 100%; accent-color: var(--blue); }
+    .visually-hidden {
+      position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+    }
+
+    /* ── The race ─────────────────────────────────────────────────────── */
+    .race {
+      position: relative;
+      padding: 1.25rem 1.5rem;
+      background: #fff;
+      border: 1px solid var(--rule);
+      border-radius: 0.75rem;
+      box-shadow: 0 4px 10px rgba(27, 54, 93, 0.06);
+      overflow: hidden;
+    }
+    .lanes {
+      position: relative;
+      z-index: 1;             /* bars ride over the big year */
+      height: calc(var(--rows) * var(--lane-h));
+      overflow: hidden;       /* lanes dropping out of the top N slide out of view */
+    }
+    .lane {
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: var(--lane-h);
+      display: grid;
+      grid-template-columns: 11em 1fr;
+      align-items: center;
+      gap: 0.75em;
+      transition: transform var(--step) ease-in-out, opacity 0.4s ease;
+    }
+    .lane.off { opacity: 0; pointer-events: none; }
+    .lane-name {
+      text-align: right;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .lane-track {
+      position: relative;
+      height: 100%;
+    }
+    /* Bars: square at the baseline, 4px rounded data end */
+    .lane-bar {
+      position: absolute;
+      left: 0;
+      top: 50%;
+      height: min(1.4em, calc(var(--lane-h) * 0.42));
+      width: 0;
+      transform: translateY(-50%);
+      background: var(--blue);
+      border-radius: 0 4px 4px 0;
+      transition: width var(--step) linear;
+    }
+    /* The runner: a photo riding the end of the bar */
+    .lane-runner {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      width: min(2.8em, calc(var(--lane-h) * 0.82));
+      height: min(2.8em, calc(var(--lane-h) * 0.82));
+      transform: translate(0.15em, -50%);
+      border-radius: 50%;
+      overflow: hidden;
+      background: #dbe4f3;
+      border: 2px solid #fff;
+      box-shadow: 0 0 0 2px var(--blue), 0 3px 6px rgba(0, 0, 0, 0.2);
+      transition: left var(--step) linear;
+    }
+    .lane-runner img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: center top;
+      display: block;
+    }
+    .lane-initials {
+      display: flex;
+      width: 100%;
+      height: 100%;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 0.95em;
+      color: var(--midnight);
+    }
+    .lane-count {
+      position: absolute;
+      top: 50%;
+      left: 0;
+      transform: translate(calc(min(2.8em, var(--lane-h) * 0.82) + 0.6em), -50%);
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--ink);
+      transition: left var(--step) linear;
+    }
+
+    .ticker {
+      position: absolute;
+      right: 1.5rem;
+      bottom: 0.75rem;
+      text-align: right;
+      pointer-events: none;
+      color: var(--midnight);
+      z-index: 0;
+    }
+    #ticker-year {
+      display: block;
+      font-size: clamp(3rem, 9vw, 6.5rem);
+      font-weight: 800;
+      line-height: 1;
+      opacity: 0.2;
+      font-variant-numeric: tabular-nums;
+    }
+    .ticker-sub {
+      font-weight: 600;
+      color: var(--ink-muted);
+    }
+
+    .tooltip {
+      position: absolute;
+      z-index: 5;
+      max-width: 16rem;
+      padding: 0.5rem 0.75rem;
+      font-size: 0.9rem;
+      line-height: 1.35;
+      color: #fff;
+      background: var(--midnight);
+      border-radius: 0.5rem;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+      pointer-events: none;
+    }
+
+    .race-note { margin: 0.9rem 0 1.25rem; font-size: 0.9rem; color: var(--ink-muted); }
+    .race-empty { padding: 3rem; text-align: center; background: #fff; border: 1px solid var(--rule); border-radius: 0.75rem; }
+
+    .standings summary { cursor: pointer; font-weight: 600; color: var(--blue); }
+    .standings table { width: 100%; margin-top: 0.75rem; border-collapse: collapse; background: #fff; }
+    .standings th, .standings td { padding: 0.45rem 0.75rem; text-align: left; border-bottom: 1px solid var(--rule); }
+    .standings th { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-muted); }
+    .standings td:nth-child(3) { font-variant-numeric: tabular-nums; font-weight: 600; }
+    .standings a { color: var(--blue); }
+
+    /* ?display=1: big, no controls, nothing to click */
+    .display-mode { font-size: clamp(16px, min(2.2vw, 1.3vh), 48px); background: #fff; }
+    /* Lanes share whatever height is left under the title, so the race fills the screen */
+    .display-mode .lanes { --lane-h: calc((100vh - 13em) / var(--rows)); }
+    .display-mode .race-page { max-width: none; padding: 3em 3em 2em; }
+    .display-mode .race-header h1 { font-size: 2.6em; }
+    .display-mode .race-header p { font-size: 1.1em; }
+    .display-mode .race-controls,
+    .display-mode .standings { display: none; }
+    .display-mode .race { box-shadow: none; }
+
+    @media (prefers-reduced-motion: reduce) {
+      .lane, .lane-bar, .lane-runner, .lane-count { transition: none; }
+    }
+    @media (max-width: 640px) {
+      .lane { grid-template-columns: 7em 1fr; font-size: 0.85rem; }
+    }
+  </style>
+</body>
+</html>

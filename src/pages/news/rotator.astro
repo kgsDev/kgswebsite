@@ -3,13 +3,17 @@
 // One page for the signage player to load. It holds each display page in its
 // own full-screen iframe and fades between them, so the pages load once and
 // stay loaded instead of reloading on every rotation.
+//
+// A small status card in the lower left shows a draining countdown ring, the
+// name of the next screen, and one dot per screen, so people walking by can
+// tell there's more coming.
 export const prerender = true;
 
-// UPDATE: set the staff page URL and how long each slide stays up.
+// UPDATE: page URL, the name shown under "Up next", and how long each slide stays up.
 const SLIDES = [
-  { src: '/staff/digital-directory',         seconds: 30 },
-  { src: '/news/news-digital-display?screen=1', seconds: 30 },
-  { src: '/pubs/new-digital-display', seconds: 30 },
+  { src: '/staff/digital-directory',            label: 'Staff Directory',  seconds: 30 },
+  { src: '/news/news-digital-display?screen=1', label: 'News',             seconds: 30 },
+  { src: '/pubs/new-digital-display',           label: 'New Publications', seconds: 45 },
 ];
 ---
 <!doctype html>
@@ -39,33 +43,206 @@ const SLIDES = [
     iframe.active {
       opacity: 1;
     }
+
+    /* ── "Up next" status card ─────────────────────────────────────────── */
+    .rotator-status {
+      /* Sits opposite the display pages' QR code (bottom: 100px; right: 2rem).
+         Adjust --status-bottom if it covers anything on your screens. */
+      --status-bottom: 100px;
+      --ring-size: 3.4em;
+
+      position: fixed;
+      left: 2rem;
+      bottom: var(--status-bottom);
+      z-index: 10;
+      display: flex;
+      align-items: center;
+      gap: 0.8em;
+      padding: 0.6em 1.1em 0.6em 0.6em;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: clamp(14px, 1.15vw, 34px);
+      color: #1B365D;
+      background: rgba(255, 255, 255, 0.94);
+      border: 1px solid #e5e7eb;
+      border-radius: 9999px;
+      box-shadow: 0 6px 18px rgba(27, 54, 93, 0.18);
+    }
+
+    .ring {
+      position: relative;
+      width: var(--ring-size);
+      height: var(--ring-size);
+      flex-shrink: 0;
+    }
+    .ring svg {
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg); /* start the ring at 12 o'clock */
+    }
+    .ring-track {
+      fill: none;
+      stroke: #dbe4f3;
+      stroke-width: 4;
+    }
+    .ring-progress {
+      fill: none;
+      stroke: #0033A0;
+      stroke-width: 4;
+      stroke-linecap: round;
+      stroke-dasharray: 113.1;  /* 2π × r(18) */
+      stroke-dashoffset: 0;
+    }
+    /* Drains from full to empty over the slide's time (duration set from JS) */
+    .ring-progress.running {
+      animation: ring-drain linear forwards;
+    }
+    @keyframes ring-drain {
+      from { stroke-dashoffset: 0; }
+      to   { stroke-dashoffset: 113.1; }
+    }
+    .ring-count {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 1.05em;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-text {
+      display: flex;
+      flex-direction: column;
+      gap: 0.3em;
+      min-width: 9em;
+    }
+    .status-kicker {
+      font-size: 0.72em;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #4b5563;
+    }
+    .status-next {
+      font-size: 1.1em;
+      font-weight: 700;
+      line-height: 1.1;
+      white-space: nowrap;
+    }
+
+    /* One dot per screen; the current one stretches into a pill */
+    .dots {
+      display: flex;
+      gap: 0.35em;
+      margin: 0.15em 0 0;
+      padding: 0;
+      list-style: none;
+    }
+    .dots li {
+      width: 0.55em;
+      height: 0.55em;
+      border-radius: 9999px;
+      background: #c3cfe6;
+      transition: width 0.4s ease, background-color 0.4s ease;
+    }
+    .dots li.active {
+      width: 1.6em;
+      background: #0033A0;
+    }
+
+    /* Last few seconds: a gentle nudge that a change is coming */
+    .rotator-status.soon .ring {
+      animation: ring-pulse 1s ease-in-out infinite;
+    }
+    @keyframes ring-pulse {
+      0%, 100% { transform: scale(1); }
+      50%      { transform: scale(1.08); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .rotator-status.soon .ring { animation: none; }
+      .dots li { transition: none; }
+    }
   </style>
 </head>
 <body>
   {SLIDES.map((slide, i) => (
     <iframe
       src={slide.src}
-      title={`Display slide ${i + 1}`}
+      title={slide.label}
       class={i === 0 ? 'active' : ''}
       data-seconds={slide.seconds}
+      data-label={slide.label}
     ></iframe>
   ))}
+
+  {SLIDES.length > 1 && (
+    <div class="rotator-status" aria-hidden="true">
+      <div class="ring">
+        <svg viewBox="0 0 40 40">
+          <circle class="ring-track" cx="20" cy="20" r="18" />
+          <circle class="ring-progress" cx="20" cy="20" r="18" />
+        </svg>
+        <span class="ring-count"></span>
+      </div>
+      <div class="status-text">
+        <span class="status-kicker">Up next</span>
+        <span class="status-next"></span>
+        <ol class="dots">
+          {SLIDES.map(() => <li></li>)}
+        </ol>
+      </div>
+    </div>
+  )}
 
   <script is:inline>
     (function () {
       var frames = Array.prototype.slice.call(document.querySelectorAll('iframe'));
+      if (frames.length < 2) return;
+
+      var status   = document.querySelector('.rotator-status');
+      var ring     = status.querySelector('.ring-progress');
+      var countEl  = status.querySelector('.ring-count');
+      var nextEl   = status.querySelector('.status-next');
+      var dots     = Array.prototype.slice.call(status.querySelectorAll('.dots li'));
+      var SOON_SECONDS = 5;
+
       var current = 0;
+      var endsAt = 0;
+      var timer = null;
 
-      function next() {
+      function show(i) {
         frames[current].classList.remove('active');
-        current = (current + 1) % frames.length;
+        dots[current].classList.remove('active');
+        current = i;
         frames[current].classList.add('active');
-        setTimeout(next, Number(frames[current].dataset.seconds) * 1000);
+        dots[current].classList.add('active');
+
+        var seconds = Number(frames[current].dataset.seconds) || 60;
+        nextEl.textContent = frames[(current + 1) % frames.length].dataset.label;
+        endsAt = Date.now() + seconds * 1000;
+
+        // Restart the ring: drop the animation, force a reflow, add it back.
+        ring.classList.remove('running');
+        void ring.getBoundingClientRect();
+        ring.style.animationDuration = seconds + 's';
+        ring.classList.add('running');
+
+        tick();
+        clearTimeout(timer);
+        timer = setTimeout(function () { show((current + 1) % frames.length); }, seconds * 1000);
       }
 
-      if (frames.length > 1) {
-        setTimeout(next, Number(frames[0].dataset.seconds) * 1000);
+      // Updates the number in the ring; the ring itself is pure CSS.
+      function tick() {
+        var left = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+        countEl.textContent = left;
+        status.classList.toggle('soon', left <= SOON_SECONDS);
       }
+
+      show(0);
+      setInterval(tick, 250);
 
       // Reload the whole rotator once a day to pick up deployments.
       setTimeout(function () { location.reload(); }, 24 * 60 * 60 * 1000);
