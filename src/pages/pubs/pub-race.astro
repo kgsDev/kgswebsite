@@ -15,7 +15,7 @@ import { getPubTypeLabel } from '../../lib/api_publications.js';
 
 const SITE_DIRECTUS = (import.meta.env.PUBLIC_DIRECTUS_URL || '').replace(/\/$/, '');
 const PUBS_DIRECTUS = 'https://kgs.uky.edu/dpub';
-const TOP_N = 12; // bars visible at once
+const TOP_N = 12; // default number of bars; the Show menu (or ?show=) changes it, ?show=all shows everyone
 
 // Extra first names to accept for someone, keyed by staff slug — for when their
 // pubs use a different first name than the staff directory (e.g. 'Douglas' vs 'Doug').
@@ -256,6 +256,15 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
               <option value="450">Fast</option>
             </select>
           </label>
+          <label class="speed">
+            Show
+            <select id="show">
+              {[...new Set([10, 12, 20, TOP_N])].sort((a, b) => a - b).map((n) => (
+                <option value={n} selected={n === TOP_N}>Top {n}</option>
+              ))}
+              <option value="all">Everyone</option>
+            </select>
+          </label>
           <label class="scrub">
             <span class="visually-hidden">Year</span>
             <input type="range" id="scrub" min={years[0]} max={years[years.length - 1]} step="1" value={years[0]} />
@@ -369,7 +378,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       if (!dataEl || !lanes) return;
 
       var data = JSON.parse(dataEl.textContent);
-      var years = data.years, racers = data.racers, TOP_N = data.topN;
+      var years = data.years, racers = data.racers;
       if (!years.length) return;
       var LAST = years.length - 1;
 
@@ -381,6 +390,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       var playBtn = document.getElementById('play');
       var restartBtn = document.getElementById('restart');
       var speedSel = document.getElementById('speed');
+      var showSel = document.getElementById('show');
       var scrub = document.getElementById('scrub');
       var fromSel = document.getElementById('from');
       var toSel = document.getElementById('to');
@@ -461,6 +471,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       });
 
       var frame = 0, playing = false, timer = null, hovered = -1;
+      var rowsShown = data.topN;   // lanes on screen right now (see layoutLanes)
       var interval = Number(speedSel.value);
 
       // Draw year `idx` of the bracket. `empty` draws every bar at zero (the
@@ -480,11 +491,11 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         order.forEach(function (ri, rank) {
           var row = rows[ri];
           // At the starting line, show whoever will be in the race so the bars grow out of it
-          var visible = rank < TOP_N && (empty ? finalT[ri] > 0 : t[ri] > 0);
+          var visible = rank < rowsShown && (empty ? finalT[ri] > 0 : t[ri] > 0);
           var share = t[ri] / max;
           // Bar length leaves room at the end for the photo and the count
           var len = 'calc((100% - 6.5em) * ' + share.toFixed(4) + ')';
-          row.el.style.transform = 'translateY(calc(' + Math.min(rank, TOP_N) + ' * var(--lane-h)))';
+          row.el.style.transform = 'translateY(calc(' + Math.min(rank, rowsShown) + ' * var(--lane-h)))';
           row.el.classList.toggle('off', !visible);
           row.bar.style.width = len;
           row.runner.style.left = len;
@@ -550,6 +561,31 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         render(years.indexOf(Number(scrub.value)));
       });
 
+      // ── How many lanes, and how tall ─────────────────────────────────
+      // Lanes = the Show setting, but never more than the people who have
+      // something counted in these years. Lane height is set in pixels so the
+      // text inside can shrink with it without throwing the spacing off:
+      //   lobby screen: lanes split whatever height is left under the title
+      //   web page:     up to 3.4em each, squeezing to fit ~80% of the window
+      //                 (never below 22px, so "Everyone" may scroll)
+      function layoutLanes() {
+        var counted = inRange(hi).filter(function (c) { return val(c) > 0; }).length;
+        var wanted = showSel.value === 'all' ? Infinity : Number(showSel.value);
+        rowsShown = Math.max(1, Math.min(wanted, counted));
+
+        var fontPx = parseFloat(getComputedStyle(lanes).fontSize);
+        var laneH;
+        if (displayMode) {
+          var room = window.innerHeight - lanes.getBoundingClientRect().top - fontPx * 3;
+          laneH = Math.max(14, room / rowsShown);
+        } else {
+          laneH = Math.max(22, Math.min(fontPx * 3.4, (window.innerHeight * 0.8) / rowsShown));
+        }
+        lanes.style.setProperty('--rows', rowsShown);
+        lanes.style.setProperty('--lane-h', laneH.toFixed(1) + 'px');
+      }
+      window.addEventListener('resize', function () { layoutLanes(); render(frame); });
+
       // ── Years + Count controls ───────────────────────────────────────
       function apply(autoplay) {
         lo = years.indexOf(Number(fromSel.value));
@@ -564,6 +600,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         scrub.disabled = lo === hi;
 
         legend.hidden = view !== 'vs';
+        layoutLanes();
         document.body.classList.toggle('view-vs', view === 'vs');
 
         subtitle.textContent = lo === hi
@@ -573,7 +610,8 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
 
         // Keep the address shareable: ?from=2010&to=2015&view=vs (only what isn't the default)
         var p = new URLSearchParams(location.search);
-        ['from', 'to', 'year', 'view'].forEach(function (k) { p.delete(k); });
+        ['from', 'to', 'year', 'view', 'show'].forEach(function (k) { p.delete(k); });
+        if (showSel.value !== String(data.topN)) p.set('show', showSel.value);
         if (lo > 0 || hi < LAST) { p.set('from', years[lo]); p.set('to', years[hi]); }
         if (view !== 'all') p.set('view', view);
         history.replaceState(null, '', location.pathname + (p.toString() ? '?' + p : ''));
@@ -606,6 +644,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
         toSel.value = years[LAST];
         apply(true);
       });
+      showSel.addEventListener('change', function () { apply(playing); });
       viewRadios.forEach(function (radio) {
         radio.addEventListener('change', function () {
           if (radio.checked) { view = radio.value; apply(true); }
@@ -680,6 +719,14 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       if (years.indexOf(f) >= 0) fromSel.value = f;
       if (years.indexOf(t) >= 0) toSel.value = t;
       singleBox.checked = years.indexOf(yr) >= 0 || (years.indexOf(f) >= 0 && f === t);
+      var showParam = params.get('show');
+      if (showParam && Array.prototype.some.call(showSel.options, function (o) { return o.value === showParam; })) {
+        showSel.value = showParam;
+      } else if (Number(showParam) > 0) {
+        // Any number works in a link, e.g. ?show=30
+        showSel.add(new Option('Top ' + Number(showParam), String(Number(showParam))));
+        showSel.value = String(Number(showParam));
+      }
       if (VIEWS[params.get('view')]) {
         view = params.get('view');
         viewRadios.forEach(function (radio) { radio.checked = radio.value === view; });
@@ -829,6 +876,7 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
       position: absolute;
       inset: 0 0 auto 0;
       height: var(--lane-h);
+      font-size: min(1em, calc(var(--lane-h) * 0.42));   /* short lanes get smaller text */
       display: grid;
       grid-template-columns: 11em 1fr;
       align-items: center;
@@ -960,8 +1008,6 @@ Astro.response.headers.set('Cache-Control', 'public, max-age=3600');
 
     /* ?display=1: big, no controls, nothing to click */
     .display-mode { font-size: clamp(16px, min(2.2vw, 1.3vh), 48px); background: #fff; }
-    /* Lanes share whatever height is left under the title, so the race fills the screen */
-    .display-mode .lanes { --lane-h: calc((100vh - 13em) / var(--rows)); }
     .display-mode .race-page { max-width: none; padding: 3em 3em 2em; }
     .display-mode .race-header h1 { font-size: 2.6em; }
     .display-mode .race-header p { font-size: 1.1em; }
